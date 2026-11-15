@@ -6,7 +6,8 @@ export default defineConfig({
   server: {
     proxy: {
       "/api": {
-        target: "http://localhost:8000",
+        // 8000 unless the HASF launcher was told to use another backend port (HASF_BACKEND_PORT).
+        target: `http://localhost:${process.env.HASF_BACKEND_PORT || 8000}`,
         changeOrigin: true,
       },
     },

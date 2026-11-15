@@ -3,10 +3,19 @@ import { Outlet } from "react-router-dom";
 
 import {
   apiBaseUrl,
+  backendFetch,
   getApiJson,
   readApiResponse,
 } from "../../shared/apiClient.js";
 import { WorkspaceShell } from "../../shared/WorkspaceShell.jsx";
+import {
+  ageProblem,
+  buildPermissionBody,
+  canEditPermissions,
+  changeProblem,
+  inviteBody,
+  inviteMessage,
+} from "./adminOps.js";
 const adminPanelKeys = ["users", "permissions", "requests", "audit"];
 const adminOverviewKeys = {
   users: "users",
@@ -43,7 +52,14 @@ export default function AdminWorkspace({ user, session, onLogout, initialOvervie
       ? adminPanelsFromOverview(initialOverview)
       : Object.fromEntries(adminPanelKeys.map((key) => [key, { loading: true, data: [], error: "" }])),
   );
-  const [inviteForm, setInviteForm] = useState({ name: "", email: "", role: "patient" });
+  const [inviteForm, setInviteForm] = useState({ name: "", email: "", role: "patient", age: "" });
+  const [technicianChoice, setTechnicianChoice] = useState("");
+  const [technicians, setTechnicians] = useState({ loading: false, error: "", data: [] });
+  const [retryUserId, setRetryUserId] = useState(null);
+  const [permissionChange, setPermissionChange] = useState(null);
+  const [permissionStatus, setPermissionStatus] = useState("");
+  const [permissionError, setPermissionError] = useState("");
+  const [savingPermission, setSavingPermission] = useState(false);
   const [inviteStatus, setInviteStatus] = useState("");
   const [inviteError, setInviteError] = useState("");
   const [inviting, setInviting] = useState(false);
@@ -83,23 +99,100 @@ export default function AdminWorkspace({ user, session, onLogout, initialOvervie
     }
   }, []);
 
-  async function handleInvite(event) {
-    event.preventDefault();
-    setInviteStatus("");
+  async function loadTechnicians() {
+    setTechnicians((current) => ({ ...current, loading: true, error: "" }));
+    try {
+      const data = await getApiJson("/admin/eligible-technicians", sessionRef.current.access_token);
+      setTechnicians({ loading: false, error: "", data });
+    } catch (error) {
+      setTechnicians({
+        loading: false,
+        error: error instanceof Error ? error.message : "Could not load technicians.",
+        data: [],
+      });
+    }
+  }
+
+  async function handleRetryOnboarding() {
+    if (retryUserId == null) return;
     setInviteError("");
     setInviting(true);
     try {
-      const response = await fetch(`${apiBaseUrl}/admin/users/invite`, {
+      const response = await backendFetch(`${apiBaseUrl}/admin/users/${retryUserId}/onboard`, {
         method: "POST",
         headers: {
           Authorization: `Bearer ${sessionRef.current.access_token}`,
           "Content-Type": "application/json",
         },
-        body: JSON.stringify(inviteForm),
+        body: JSON.stringify({}),
+      });
+      await readApiResponse(response);
+      setInviteStatus("Onboarding completed: patient profile ready and a technician is assigned.");
+      setRetryUserId(null);
+    } catch (error) {
+      setInviteError(error instanceof Error ? error.message : "Could not complete onboarding.");
+    } finally {
+      setInviting(false);
+    }
+  }
+
+  async function handlePermissionSave() {
+    const problem = changeProblem(permissionChange);
+    if (problem) {
+      setPermissionError(problem);
+      return;
+    }
+    setPermissionStatus("");
+    setPermissionError("");
+    setSavingPermission(true);
+    try {
+      const response = await backendFetch(`${apiBaseUrl}/admin/permissions`, {
+        method: "PUT",
+        headers: {
+          Authorization: `Bearer ${sessionRef.current.access_token}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify(buildPermissionBody(permissionChange)),
+      });
+      await readApiResponse(response);
+      setPermissionStatus(
+        `${permissionChange.role} · ${permissionChange.action.replaceAll("_", " ")} is now ${permissionChange.next ? "allowed" : "not allowed"}.`,
+      );
+      setPermissionChange(null);
+    } catch (error) {
+      setPermissionError(error instanceof Error ? error.message : "Could not change the permission.");
+    } finally {
+      setSavingPermission(false);
+      void refreshPanels();
+    }
+  }
+
+  async function handleInvite(event) {
+    event.preventDefault();
+    setInviteStatus("");
+    setInviteError("");
+    setRetryUserId(null);
+    const problem = inviteForm.role === "patient" ? ageProblem(inviteForm.age) : "";
+    if (problem) {
+      setInviteError(problem);
+      return;
+    }
+    setInviting(true);
+    try {
+      const response = await backendFetch(`${apiBaseUrl}/admin/users/invite`, {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${sessionRef.current.access_token}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify(inviteBody(inviteForm, technicianChoice)),
       });
       const result = await readApiResponse(response);
-      setInviteStatus(`Invitation sent to ${result.email}. They can set a password from the email link.`);
-      setInviteForm({ name: "", email: "", role: "patient" });
+      const message = inviteMessage(result);
+      setInviteStatus(message.text);
+      setRetryUserId(message.retryUserId);
+      setInviteForm({ name: "", email: "", role: "patient", age: "" });
+      setTechnicianChoice("");
       void refreshPanels();
     } catch (error) {
       setInviteError(
@@ -126,7 +219,7 @@ export default function AdminWorkspace({ user, session, onLogout, initialOvervie
     setDeactivationError("");
     setDeactivatingUserId(record.user_id);
     try {
-      const response = await fetch(`${apiBaseUrl}/admin/users/${record.user_id}/deactivate`, {
+      const response = await backendFetch(`${apiBaseUrl}/admin/users/${record.user_id}/deactivate`, {
         method: "POST",
         headers: { Authorization: "Bearer " + accessToken },
       });
@@ -157,7 +250,7 @@ export default function AdminWorkspace({ user, session, onLogout, initialOvervie
 
     setAnalyzingRequests(true);
     try {
-      const response = await fetch(`${apiBaseUrl}/admin/ai-requests/analyze`, {
+      const response = await backendFetch(`${apiBaseUrl}/admin/ai-requests/analyze`, {
         method: "POST",
         headers: {
           Authorization: "Bearer " + accessToken,
@@ -190,7 +283,7 @@ export default function AdminWorkspace({ user, session, onLogout, initialOvervie
 
     setAnalyzingAuditLogs(true);
     try {
-      const response = await fetch(`${apiBaseUrl}/admin/audit-logs/analyze`, {
+      const response = await backendFetch(`${apiBaseUrl}/admin/audit-logs/analyze`, {
         method: "POST",
         headers: {
           Authorization: "Bearer " + accessToken,
@@ -232,6 +325,20 @@ export default function AdminWorkspace({ user, session, onLogout, initialOvervie
     inviteError,
     inviting,
     handleInvite,
+    technicianChoice,
+    setTechnicianChoice,
+    technicians,
+    loadTechnicians,
+    retryUserId,
+    handleRetryOnboarding,
+    canEditPermissions: canEditPermissions(user),
+    permissionChange,
+    setPermissionChange,
+    permissionStatus,
+    permissionError,
+    setPermissionError,
+    savingPermission,
+    handlePermissionSave,
     deactivationStatus,
     deactivationError,
     deactivatingUserId,

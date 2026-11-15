@@ -1,8 +1,10 @@
 /**
  * Small authenticated JSON client for the service-request / Technician task endpoints.
- * Errors carry the backend's safe `detail` text and machine `code` (e.g. "feature_disabled",
+ * Errors carry the backend's safe `detail` text and machine `code` (e.g. "migration_required",
  * "no_eligible_technician", "approval_required"). Nothing here logs request bodies.
  */
+import { BACKEND_UNREACHABLE } from "./connectionErrors.js";
+
 const apiBaseUrl = import.meta.env?.VITE_API_BASE_URL || "/api";
 
 export const TASK_GET_TIMEOUT_MS = 20_000;
@@ -19,9 +21,9 @@ export class TaskApiError extends Error {
   }
 }
 
-/** The backend answers 503 + code "feature_disabled" until the feature is switched on. */
-export function isFeatureDisabled(error) {
-  return error instanceof TaskApiError && error.status === 503 && error.code === "feature_disabled";
+/** The backend answers 503 + code "migration_required" when the database migrations for a module are missing. */
+export function isMigrationRequired(error) {
+  return error instanceof TaskApiError && error.status === 503 && error.code === "migration_required";
 }
 
 /** 504 means the outcome is unknown: do not retry a write blindly. */
@@ -68,7 +70,7 @@ export async function taskRequest(
     if (controller.signal.aborted) {
       throw new TaskApiError("The server took too long to respond.", { kind: "timeout" });
     }
-    throw new TaskApiError("The server could not be reached.", { kind: "network" });
+    throw new TaskApiError(BACKEND_UNREACHABLE, { kind: "network" });
   } finally {
     clearTimeout(timer);
   }
@@ -85,7 +87,7 @@ export async function taskRequest(
   }
   if (empty && response.status === 500) {
     throw new TaskApiError(
-      "The HASF backend is not reachable. Make sure the API server is running, then try again.",
+      BACKEND_UNREACHABLE,
       { kind: "unreachable", status: 500 },
     );
   }

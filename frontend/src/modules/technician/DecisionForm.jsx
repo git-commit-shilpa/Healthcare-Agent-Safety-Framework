@@ -1,6 +1,7 @@
 import { useId, useRef, useState } from "react";
 
 import { describeError, isUnconfirmed } from "../../shared/taskApi.js";
+import ReviewerPicker, { useEligibleReviewers } from "./ReviewerPicker.jsx";
 import { submitDecision } from "./technicianApi.js";
 import {
   EMPTY_DECISION_FORM,
@@ -9,6 +10,7 @@ import {
   allowWarning,
   availableDecisions,
   buildDecisionPayload,
+  reviewerProblem,
   describeDecisionResult,
   validateDecisionForm,
 } from "./technician.js";
@@ -49,6 +51,10 @@ export default function DecisionForm({ task, token, onDone }) {
   // A selection that is no longer allowed (the task changed under us) counts as nothing selected.
   const current = decisions.includes(form.decision) ? form : { ...form, decision: "", holdReason: "" };
   const { errors, valid } = validateDecisionForm(current);
+  const [reviewerId, setReviewerId] = useState("");
+  const referring = current.decision === "HOLD" && current.holdReason === "physician_approval";
+  const reviewers = useEligibleReviewers(token, task.task_id, referring);
+  const reviewerError = referring ? reviewerProblem(reviewers.info, reviewerId) : "";
   const showErrors = touched;
   const warning = current.decision === "ALLOW" ? allowWarning(task) : null;
   const needsReasons = current.decision === "BLOCK" || current.decision === "HOLD";
@@ -63,12 +69,12 @@ export default function DecisionForm({ task, token, onDone }) {
     event.preventDefault();
     if (inFlight.current) return;
     setTouched(true);
-    if (!valid) return;
+    if (!valid || reviewerError) return;
     inFlight.current = true;
     setSubmitting(true);
     setRequestError("");
     try {
-      const response = await submitDecision(token, task.task_id, buildDecisionPayload(current));
+      const response = await submitDecision(token, task.task_id, buildDecisionPayload(current, reviewerId));
       setForm({ ...EMPTY_DECISION_FORM });
       setTouched(false);
       await onDone(describeDecisionResult(response));
@@ -133,8 +139,18 @@ export default function DecisionForm({ task, token, onDone }) {
           )}
           {current.holdReason === "physician_approval" && (
             <p className="ws-form-note">
-              This sends an approval request to the assigned physician. You cannot approve it yourself.
+              This sends an approval request to a physician. You cannot approve it yourself.
             </p>
+          )}
+          {referring && (
+            <ReviewerPicker
+              disabled={submitting}
+              id={`${baseId}-reviewer`}
+              onChange={setReviewerId}
+              problem={showErrors ? reviewerError : ""}
+              remote={reviewers}
+              value={reviewerId}
+            />
           )}
         </div>
       )}

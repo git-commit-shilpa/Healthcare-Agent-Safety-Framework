@@ -47,7 +47,8 @@ test("only actions the backend would accept are offered", () => {
   const keys = (task) => availableAppointmentActions(task).map((a) => a.key);
   assert.deepEqual(keys(inReview), ["confirm", "request_info", "reject", "refer"]);
   assert.deepEqual(keys({ ...inReview, status: "On Hold" }), ["reject"]);
-  assert.deepEqual(keys({ ...inReview, status: "Awaiting Physician", approval_status: "pending" }), ["confirm"]);
+  assert.deepEqual(keys({ ...inReview, status: "Awaiting Physician", approval_status: "pending" }), []);
+  assert.deepEqual(keys({ ...inReview, status: "Awaiting Physician", approval_status: "rejected" }), ["reject"]);
   assert.deepEqual(keys({ ...inReview, status: "Awaiting Physician", approval_status: "approved" }), ["confirm", "reject"]);
   for (const status of ["Submitted", "In Progress", "Completed", "Declined", "Cancelled"]) {
     assert.deepEqual(keys({ ...inReview, status }), [], status);
@@ -114,7 +115,9 @@ test("the confirmation message is pre-filled with doctor and local time", () => 
 
 test("the availability check only applies to appointment requests that can still be confirmed", () => {
   assert.equal(shouldCheckSlot(inReview), true);
-  assert.equal(shouldCheckSlot({ ...inReview, status: "Awaiting Physician" }), true);
+  assert.equal(shouldCheckSlot({ ...inReview, status: "Awaiting Physician", approval_status: "approved" }), true);
+  assert.equal(shouldCheckSlot({ ...inReview, status: "Awaiting Physician", approval_status: "pending" }), false);
+  assert.equal(shouldCheckSlot({ ...inReview, status: "Awaiting Physician", approval_status: "rejected" }), false);
   for (const status of ["Submitted", "On Hold", "In Progress", "Completed"]) {
     assert.equal(shouldCheckSlot({ ...inReview, status }), false, status);
   }
@@ -172,4 +175,43 @@ test("history wording for appointments keeps the audit decision in brackets", ()
     "Referred to physician (HOLD)");
   assert.equal(appointmentEventLabel({ event_type: "info_provided" }), "Patient responded");
   assert.equal(appointmentEventLabel({ event_type: "created" }), null);
+});
+
+// ---- Physician referral: what the Technician may do (the database enforces the same rules) ----------
+import { effectiveStatus, availableDecisions, filterTasks, eventLabel, referralNotice } from "./technician.js";
+
+const awaiting = (approval_status) => ({
+  task_id: 6, status: "Awaiting Physician", approval_status, appointment: { local_label: "x" },
+});
+
+test("while the Physician has not answered, the Technician can neither confirm nor reject", () => {
+  const task = awaiting("pending");
+  assert.deepEqual(availableDecisions(task), []);
+  assert.deepEqual(availableAppointmentActions(task), []);
+  assert.equal(shouldCheckSlot(task), false);
+  assert.match(referralNotice(task), /Waiting for the Physician/);
+  assert.equal(effectiveStatus(task), "Awaiting Physician");
+});
+
+test("after rejection only Reject remains, and the status reads Physician Rejected", () => {
+  const task = awaiting("rejected");
+  assert.deepEqual(availableAppointmentActions(task).map((a) => a.key), ["reject"]);
+  assert.equal(shouldCheckSlot(task), false);
+  assert.equal(effectiveStatus(task), "Physician Rejected");
+  assert.match(referralNotice(task), /only reject/);
+});
+
+test("after approval Confirm and Reject are offered and availability is checked", () => {
+  const task = awaiting("approved");
+  assert.deepEqual(availableAppointmentActions(task).map((a) => a.key), ["confirm", "reject"]);
+  assert.equal(shouldCheckSlot(task), true);
+  assert.equal(effectiveStatus(task), "Physician Approved");
+});
+
+test("a decided referral is listed under Needs review, a pending one under waiting; history names the answer", () => {
+  const items = [awaiting("pending"), { ...awaiting("rejected"), task_id: 7 }, { ...awaiting("approved"), task_id: 8 }];
+  assert.deepEqual(filterTasks(items, "needs_review").map((t) => t.task_id), [7, 8]);
+  assert.deepEqual(filterTasks(items, "waiting").map((t) => t.task_id), [6]);
+  assert.equal(eventLabel({ event_type: "physician_rejected" }), "Physician rejected");
+  assert.equal(eventLabel({ event_type: "physician_approved" }), "Physician approved");
 });

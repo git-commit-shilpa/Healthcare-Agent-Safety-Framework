@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { Navigate, useNavigate } from "react-router-dom";
 
+import { explainSignInError } from "../shared/connectionErrors.js";
 import { supabase } from "../shared/supabase.js";
 import { useAuth } from "./auth.jsx";
 import { AuthLayout } from "./AuthLayout.jsx";
@@ -74,11 +75,7 @@ export function LoginPage() {
     try {
       await login(email.trim(), password);
     } catch (loginError) {
-      setError(
-        loginError instanceof Error
-          ? loginError.message
-          : "Login failed. Check your credentials and try again.",
-      );
+      setError(explainSignInError(loginError));
     } finally {
       setSubmitting(false);
     }

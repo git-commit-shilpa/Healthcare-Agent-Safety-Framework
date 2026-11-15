@@ -12,7 +12,7 @@ from fastapi import APIRouter, Depends, Query
 
 from app.main import CurrentUser, Role, get_current_user
 from app.scheduling import physician_service as service
-from app.scheduling.features import require_appointments_enabled
+from app.readiness import require_ready
 from app.scheduling.physician_schemas import (
     PhysicianAppointment,
     SavedResponse,
@@ -31,10 +31,10 @@ router = APIRouter(prefix="/api/physician/schedule", tags=["physician-schedule"]
 async def require_schedule_manager(
     user: Annotated[CurrentUser, Depends(get_current_user)],
 ) -> CurrentUser:
-    """Order: authenticated -> Physician role -> feature enabled -> permission row."""
+    """Order: authenticated -> Physician role -> database ready -> permission row."""
     if user.role != Role.PHYSICIAN:
         raise HTTPException(status_code=403, detail="Physician role is required.")
-    require_appointments_enabled()
+    await require_ready("appointments")
     if MANAGE_OWN_SCHEDULE not in user.permissions:
         raise HTTPException(status_code=403, detail="You do not have permission to perform this action.")
     return user

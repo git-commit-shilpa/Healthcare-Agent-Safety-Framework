@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { TaskApiError, isFeatureDisabled, isUnconfirmed, taskRequest } from "./taskApi.js";
+import { TaskApiError, isMigrationRequired, isUnconfirmed, taskRequest } from "./taskApi.js";
 
 function fakeFetch(status, body, { text } = {}) {
   const calls = [];
@@ -41,12 +41,12 @@ test("errors carry the safe detail, status and machine code", async () => {
 });
 
 test("feature-disabled and unconfirmed outcomes are recognisable", async () => {
-  const disabled = await taskRequest("/x", "t", { fetchImpl: fakeFetch(503, { detail: "This feature is not available yet.", code: "feature_disabled" }) }).catch((e) => e);
-  assert.equal(isFeatureDisabled(disabled), true);
+  const disabled = await taskRequest("/x", "t", { fetchImpl: fakeFetch(503, { detail: "This feature is not ready because required database migrations have not been applied. Please contact your administrator.", code: "migration_required" }) }).catch((e) => e);
+  assert.equal(isMigrationRequired(disabled), true);
   assert.equal(isUnconfirmed(disabled), false);
   const unconfirmed = await taskRequest("/x", "t", { fetchImpl: fakeFetch(504, { detail: "Check first.", code: "unconfirmed" }) }).catch((e) => e);
   assert.equal(isUnconfirmed(unconfirmed), true);
-  assert.equal(isFeatureDisabled(new Error("x")), false);
+  assert.equal(isMigrationRequired(new Error("x")), false);
 });
 
 test("validation errors (detail is a list) show a generic message, not raw JSON", async () => {
@@ -69,4 +69,26 @@ test("network failures and timeouts are classified", async () => {
     fetchImpl: (url, init) => new Promise((_, reject) => init.signal.addEventListener("abort", () => reject(new Error("aborted")))),
   }).catch((e) => e);
   assert.equal(slow.kind, "timeout");
+});
+
+test("network failures get plain-language guidance, and sign-in errors keep wrong-password messages", async () => {
+  const { BACKEND_UNREACHABLE, SUPABASE_UNREACHABLE, backendFetch, explainSignInError, isNetworkFailure } = await import("./connectionErrors.js");
+  const failed = new TypeError("Failed to fetch");
+  assert.equal(isNetworkFailure(failed), true);
+  assert.equal(isNetworkFailure(Object.assign(new Error("x"), { name: "AuthRetryableFetchError" })), true);
+  assert.equal(explainSignInError(failed), SUPABASE_UNREACHABLE);
+  assert.equal(explainSignInError(new Error("Invalid login credentials")), "Invalid login credentials");
+  await assert.rejects(backendFetch("/api/x", {}, async () => { throw failed; }), (e) => e.message === BACKEND_UNREACHABLE);
+  const timeout = Object.assign(new Error("aborted"), { name: "AbortError" });
+  await assert.rejects(backendFetch("/api/x", {}, async () => { throw timeout; }), (e) => e.name === "AbortError");
+  assert.equal((await backendFetch("/api/x", {}, async () => ({ status: 401 }))).status, 401);  // HTTP answers pass through
+});
+
+test("readApiResponse: a proxy error with no JSON is 'backend unreachable'; a 401 keeps the server's reason", async () => {
+  const { readApiResponse } = await import("./apiClient.js");
+  const { BACKEND_UNREACHABLE } = await import("./connectionErrors.js");
+  await assert.rejects(readApiResponse(new Response("", { status: 500 })), (e) => e.message === BACKEND_UNREACHABLE);
+  await assert.rejects(readApiResponse(new Response("<html>bad gateway</html>", { status: 502 })), (e) => e.message === BACKEND_UNREACHABLE);
+  await assert.rejects(readApiResponse(new Response(JSON.stringify({ detail: "Invalid or expired session." }), { status: 401 })),
+    (e) => e.message === "Invalid or expired session.");
 });

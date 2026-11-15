@@ -22,8 +22,7 @@ before(async () => {
   server = await createServer({
     root: frontendRoot,
     configFile: false,
-    // Deterministic: never read the developer's real .env or VITE_* variables. Feature flags are OFF here;
-    // tests that need a flag ON build the navigation with buildWorkspacePages({...}).
+    // Deterministic: never read the developer's real .env or VITE_* variables. There are no feature flags;
     envDir: false,
     envPrefix: "HASF_TEST_NO_SUCH_PREFIX_",
     logLevel: "error",
@@ -66,6 +65,7 @@ const navLinks = (html) => [...html.matchAll(/class="ws-nav-link[^"]*" href="([^
 const technicianPages = {
   "/dashboard/technician/overview": "Welcome, Test.",
   "/dashboard/technician/patients": "Assigned Patients",
+  "/dashboard/technician/assignments": "Patient Assignments",
   "/dashboard/technician/tasks": "Tasks",
 };
 
@@ -79,9 +79,12 @@ describe("Technician portal", () => {
     });
   }
 
-  test("the sidebar is the Technician navigation, with Tasks hidden while the feature flag is off", () => {
+  test("the sidebar is the full Technician navigation, including Tasks and Scheduling Requests", () => {
     const html = renderRoute("/dashboard/technician/overview", technicianAuth);
-    assert.deepEqual(navLinks(html), ["/dashboard/technician/overview", "/dashboard/technician/patients"]);
+    assert.deepEqual(navLinks(html), [
+      "/dashboard/technician/overview", "/dashboard/technician/patients", "/dashboard/technician/assignments",
+      "/dashboard/technician/tasks", "/dashboard/technician/scheduling",
+    ]);
   });
 
   test("the overview shows loading states and never invents numbers before data arrives", () => {
@@ -161,13 +164,15 @@ describe("Patient Service Requests page", () => {
     assert.doesNotMatch(html, /Guardrail decision<\/th>/);
   });
 
-  test("the existing Patient navigation is unchanged while the flag is off", () => {
+  test("the Patient navigation lists Appointments, Requests and Prescriptions & Follow-ups", () => {
     const html = renderRoute("/dashboard/patient/overview", patientAuth);
     assert.deepEqual(navLinks(html), [
       "/dashboard/patient/overview",
       "/dashboard/patient/records",
       "/dashboard/patient/assistant",
+      "/dashboard/patient/appointments",
       "/dashboard/patient/requests",
+      "/dashboard/patient/care-plan",
       "/dashboard/patient/profile",
     ]);
   });
@@ -202,8 +207,14 @@ describe("Technician decision form", () => {
     }
   });
 
-  test("while a physician approval is pending the Technician cannot decline it", () => {
-    assert.deepEqual(radios(render(task({ status: "Awaiting Physician", requires_physician_approval: true, approval_status: "pending" }))), ["ALLOW"]);
+  test("while a physician approval is pending the Technician can neither confirm nor decline it", () => {
+    assert.equal(render(task({ status: "Awaiting Physician", requires_physician_approval: true, approval_status: "pending" })), "");
+  });
+
+  test("after a physician rejection only declining remains; after approval confirm and decline", () => {
+    const base = { status: "Awaiting Physician", requires_physician_approval: true };
+    assert.deepEqual(radios(render(task({ ...base, approval_status: "rejected" }))), ["BLOCK"]);
+    assert.deepEqual(radios(render(task({ ...base, approval_status: "approved" }))), ["ALLOW", "BLOCK"]);
   });
 
   test("an on-hold task can only be declined", () => {

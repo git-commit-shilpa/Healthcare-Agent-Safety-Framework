@@ -1,3 +1,4 @@
+import { useEffect } from "react";
 import { useOutletContext } from "react-router-dom";
 
 import { roles } from "../../shared/apiClient.js";
@@ -12,6 +13,7 @@ import {
   RefreshButton,
   StatCard,
 } from "../../shared/workspaceUi.jsx";
+import { changeProblem, describeChange, isLockoutProtected, startChange } from "./adminOps.js";
 
 function PanelState({ state, onRetry }) {
   if (state.loading) return <LoadingMessage />;
@@ -28,7 +30,7 @@ function formatTimestamp(value) {
   return value ? new Date(value).toLocaleString() : "—";
 }
 
-function RolePermissionMatrix({ rows }) {
+function RolePermissionMatrix({ rows, editable = false, onSelect, selected }) {
   const roleNames = ["Admin", "Patient", "Physician", "Technician"];
   const actions = [...new Set(rows.map((row) => row.action))].sort();
   const permissionMap = new Map(
@@ -49,7 +51,10 @@ function RolePermissionMatrix({ rows }) {
             <tr key={action}>
               <th scope="row">{action.replaceAll("_", " ")}</th>
               {roleNames.map((role) => {
+                const known = permissionMap.has(`${role}:${action}`);
                 const allowed = permissionMap.get(`${role}:${action}`) === true;
+                const locked = allowed && isLockoutProtected(role, action);
+                const isSelected = selected?.role === role && selected?.action === action;
                 return (
                   <td key={role}>
                     <span
@@ -58,6 +63,18 @@ function RolePermissionMatrix({ rows }) {
                     >
                       {allowed ? "Allowed" : "—"}
                     </span>
+                    {editable && known && (
+                      <button
+                        aria-pressed={isSelected}
+                        className="ws-btn ws-btn-small"
+                        disabled={locked}
+                        onClick={() => onSelect(role, action, allowed)}
+                        title={locked ? "Protected: revoking this would lock Admins out." : undefined}
+                        type="button"
+                      >
+                        {locked ? "Protected" : allowed ? "Revoke…" : "Grant…"}
+                      </button>
+                    )}
                   </td>
                 );
               })}
@@ -187,11 +204,22 @@ export function AdminUsersPage() {
     inviteError,
     inviting,
     handleInvite,
+    technicianChoice,
+    setTechnicianChoice,
+    technicians,
+    loadTechnicians,
+    retryUserId,
+    handleRetryOnboarding,
     deactivationStatus,
     deactivationError,
     deactivatingUserId,
     handleDeactivate,
   } = useOutletContext();
+
+  useEffect(() => {
+    if (inviteForm.role === "patient") void loadTechnicians();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [inviteForm.role]);
 
   return (
     <>
@@ -245,11 +273,47 @@ export function AdminUsersPage() {
               ))}
             </select>
           </label>
+          {inviteForm.role === "patient" && (
+            <>
+              <label className="ws-field">
+                Age (optional)
+                <input
+                  inputMode="numeric"
+                  max={120}
+                  min={0}
+                  onChange={(event) => setInviteForm((current) => ({ ...current, age: event.target.value }))}
+                  type="number"
+                  value={inviteForm.age}
+                />
+              </label>
+              <label className="ws-field">
+                Technician
+                <select onChange={(event) => setTechnicianChoice(event.target.value)} value={technicianChoice}>
+                  <option value="">Assign automatically (fewest patients)</option>
+                  {technicians.data.map((tech) => (
+                    <option key={tech.user_id} value={tech.user_id}>
+                      {tech.name || `Technician ${tech.user_id}`} · {tech.patient_count} patients
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <p className="ws-note">
+                A basic patient profile and one technician are set up with the invitation. Diagnoses, prescriptions and
+                treatments are added by the Physician; the doctor is assigned when an appointment is confirmed.
+              </p>
+              {technicians.error && <p className="ws-alert" role="alert">{technicians.error}</p>}
+            </>
+          )}
           <button className="ws-btn ws-btn-primary" disabled={inviting} type="submit">
             {inviting ? "Sending invitation…" : "Invite user"}
           </button>
         </form>
         {inviteStatus && <p className="ws-success" role="status">{inviteStatus}</p>}
+        {retryUserId != null && (
+          <button className="ws-btn" disabled={inviting} onClick={() => void handleRetryOnboarding()} type="button">
+            Complete onboarding
+          </button>
+        )}
         {inviteError && <p className="ws-alert" role="alert">{inviteError}</p>}
         {deactivationStatus && <p className="ws-success" role="status">{deactivationStatus}</p>}
         {deactivationError && <p className="ws-alert" role="alert">{deactivationError}</p>}
@@ -296,20 +360,83 @@ export function AdminUsersPage() {
   );
 }
 
+function PermissionChangeForm({ change, setChange, onSave, onCancel, saving, error }) {
+  const problem = changeProblem(change);
+  return (
+    <form
+      aria-labelledby="permission-change-title"
+      className="ws-form"
+      onSubmit={(event) => {
+        event.preventDefault();
+        onSave();
+      }}
+    >
+      <h3 id="permission-change-title">{describeChange(change)}</h3>
+      <p className="ws-note">
+        This takes effect on the next request of every {change.role} user, with no new sign-in. The change, your reason and
+        the previous value are written to the audit log.
+      </p>
+      <label className="ws-field">
+        Reason (required)
+        <textarea
+          aria-invalid={change.reason.trim().length > 0 && change.reason.trim().length < 10}
+          maxLength={500}
+          onChange={(event) => setChange({ ...change, reason: event.target.value })}
+          required
+          rows={3}
+          value={change.reason}
+        />
+      </label>
+      <label className="ws-field">
+        <span>
+          <input
+            checked={change.confirmed}
+            onChange={(event) => setChange({ ...change, confirmed: event.target.checked })}
+            type="checkbox"
+          />{" "}
+          I confirm this permission change.
+        </span>
+      </label>
+      {error && <p className="ws-alert" role="alert">{error}</p>}
+      <div>
+        <button className="ws-btn ws-btn-primary" disabled={saving || Boolean(problem)} type="submit">
+          {saving ? "Saving…" : change.next ? "Grant permission" : "Revoke permission"}
+        </button>{" "}
+        <button className="ws-btn" disabled={saving} onClick={onCancel} type="button">Cancel</button>
+      </div>
+    </form>
+  );
+}
+
 export function AdminPermissionsPage() {
-  const { panels, refreshPanels } = useOutletContext();
+  const {
+    panels,
+    refreshPanels,
+    canEditPermissions,
+    permissionChange,
+    setPermissionChange,
+    permissionStatus,
+    permissionError,
+    setPermissionError,
+    savingPermission,
+    handlePermissionSave,
+  } = useOutletContext();
 
   return (
     <>
       <PageHeader
         actions={<RefreshButton busy={panels.permissions.loading} onClick={() => void refreshPanels()} />}
-        description="Current permissions from the database. This matrix cannot be edited here."
+        description={
+          canEditPermissions
+            ? "Grant or revoke existing permissions. Every change needs a reason and your confirmation and is audited."
+            : "Current permissions from the database. You do not have permission to edit this matrix."
+        }
         eyebrow="ACCESS CONTROL"
         icon="permissions"
         title="Role permissions"
       />
       <Panel
-        aside={<Chip>Read only</Chip>}
+        aside={<Chip>{canEditPermissions ? "Editable" : "Read only"}</Chip>}
         eyebrow="ACCESS CONTROL"
         icon="permissions"
         subtitle="Each AI action is checked against this matrix before it can run."
@@ -318,9 +445,35 @@ export function AdminPermissionsPage() {
         tone={2}
       >
         <PanelState state={panels.permissions} onRetry={() => void refreshPanels()} />
-        {hasRows(panels.permissions) && <RolePermissionMatrix rows={panels.permissions.data} />}
+        {permissionStatus && <p className="ws-success" role="status">{permissionStatus}</p>}
+        {permissionChange && (
+          <PermissionChangeForm
+            change={permissionChange}
+            error={permissionError}
+            onCancel={() => {
+              setPermissionChange(null);
+              setPermissionError("");
+            }}
+            onSave={() => void handlePermissionSave()}
+            saving={savingPermission}
+            setChange={setPermissionChange}
+          />
+        )}
+        {hasRows(panels.permissions) && (
+          <RolePermissionMatrix
+            editable={canEditPermissions}
+            onSelect={(role, action, allowed) => {
+              setPermissionError("");
+              setPermissionChange(startChange(role, action, allowed));
+            }}
+            rows={panels.permissions.data}
+            selected={permissionChange}
+          />
+        )}
         <p className="ws-note">
           Admin is not permitted to view patient medical records. Role permissions do not grant unrestricted patient-data access.
+          New permissions cannot be created here, clinical permissions cannot be given to Admin, and the permissions that keep
+          Admins able to manage users and permissions cannot be revoked. The AI assistant cannot change permissions.
         </p>
       </Panel>
     </>

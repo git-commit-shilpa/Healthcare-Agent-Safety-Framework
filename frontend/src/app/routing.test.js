@@ -14,8 +14,7 @@ before(async () => {
   server = await createServer({
     root: frontendRoot,
     configFile: false,
-    // Deterministic: never read the developer's real .env or VITE_* variables. Feature flags are OFF here;
-    // tests that need a flag ON build the navigation with buildWorkspacePages({...}).
+    // Deterministic: never read the developer's real .env or VITE_* variables. There are no feature flags;
     envDir: false,
     envPrefix: "HASF_TEST_NO_SUCH_PREFIX_",
     logLevel: "error",

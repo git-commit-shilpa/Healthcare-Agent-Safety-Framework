@@ -1,10 +1,10 @@
 import { useCallback, useEffect, useState } from "react";
 
-import { describeError, isFeatureDisabled } from "./taskApi.js";
+import { describeError, isMigrationRequired } from "./taskApi.js";
 
 /**
  * Loads data once per dependency change and exposes reload().
- * status: "loading" | "ready" | "error" | "unavailable" (feature switched off on the backend).
+ * status: "loading" | "ready" | "error" | "unavailable" (database migrations for the module are missing).
  */
 export function useRemote(load, deps) {
   const [state, setState] = useState({ status: "loading", data: null, error: "" });
@@ -20,7 +20,7 @@ export function useRemote(load, deps) {
       .catch((error) => {
         if (!active) return;
         setState({
-          status: isFeatureDisabled(error) ? "unavailable" : "error",
+          status: isMigrationRequired(error) ? "unavailable" : "error",
           data: null,
           error: describeError(error),
         });

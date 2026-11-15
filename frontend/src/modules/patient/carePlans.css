@@ -1,0 +1,22 @@
+/* Prescriptions & Follow-ups: shared by the Physician and Patient pages. Colours come from the role theme variables. */
+.cp-form, .cp-revisions { display: grid; gap: 1rem; }
+.cp-revisions { list-style: none; padding: 0; margin: 0 0 1rem; }
+.cp-field { display: grid; gap: 0.3rem; margin-bottom: 0.75rem; }
+.cp-field input, .cp-field select, .cp-field textarea { width: 100%; }
+.cp-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(14rem, 1fr)); gap: 0.75rem; }
+.cp-subtitle { margin: 1rem 0 0.25rem; font-weight: 600; }
+.cp-med { border: 1px solid var(--ws-border, rgba(120, 90, 160, 0.3)); border-radius: 0.75rem; padding: 0.75rem 1rem; margin: 0 0 0.75rem; }
+.cp-med legend { padding: 0 0.4rem; font-weight: 600; display: flex; gap: 0.5rem; align-items: center; }
+.cp-med[disabled] { opacity: 0.75; }
+.cp-med-actions { display: grid; gap: 0.5rem; }
+.cp-check { display: flex; gap: 0.5rem; align-items: center; }
+.cp-internal { border-left: 4px solid var(--ws-accent, #7a4f9d); padding-left: 0.75rem; background: rgba(120, 90, 160, 0.06); border-radius: 0.25rem; }
+.cp-internal-note { border-left: 4px solid var(--ws-accent, #7a4f9d); padding-left: 0.75rem; }
+.cp-revision { list-style: none; border: 1px solid var(--ws-border, rgba(120, 90, 160, 0.3)); border-radius: 0.75rem; padding: 0.75rem 1rem; margin-bottom: 0.5rem; }
+.cp-revision-head { display: flex; justify-content: space-between; gap: 0.5rem; align-items: center; flex-wrap: wrap; }
+.cp-meds { margin: 0.5rem 0; padding-left: 1.1rem; }
+.cp-med-note { opacity: 0.85; }
+.cp-advice h5 { margin: 0.75rem 0 0.15rem; font-weight: 600; }
+.cp-advice p { margin: 0; white-space: pre-wrap; }
+.cp-followup { margin: 1rem 0; padding: 0.75rem 1rem; border-radius: 0.75rem; background: rgba(120, 90, 160, 0.08); }
+@media (max-width: 40rem) { .cp-grid { grid-template-columns: 1fr; } }

@@ -1,0 +1,151 @@
+/* Physician portal. Its own theme (plum + lavender) on the shared ws-* design tokens,     */
+/* plus the few layout classes its pages need. Nothing here styles another role's portal. */
+
+.ws-theme-physician {
+  /* Clinical workspace: deep plum sidebar, lavender primary, soft lavender surfaces */
+  --ws-page-bg: #f7f5fc;
+  --ws-page-glow-1: rgb(118 86 168 / 12%);
+  --ws-page-glow-2: rgb(233 223 248 / 55%);
+  --ws-sidebar-bg:
+    radial-gradient(circle at 0 0, rgb(118 86 168 / 38%), transparent 46%),
+    radial-gradient(circle at 100% 100%, rgb(233 223 248 / 12%), transparent 50%),
+    linear-gradient(178deg, #35244f 0%, #35244f 55%, #402c5e 100%);
+  --ws-sidebar-border: #4a3569;
+  --ws-sidebar-text: #f4eefc;
+  --ws-sidebar-muted: #c9b9e3;
+  --ws-nav-hover: rgb(233 223 248 / 12%);
+  --ws-nav-active-bg: linear-gradient(95deg, rgb(118 86 168 / 62%), rgb(118 86 168 / 34%));
+  --ws-nav-active-border: rgb(233 223 248 / 40%);
+  --ws-nav-active-bar: #e9dff8;
+  --ws-nav-icon: #c9b9e3;
+  --ws-nav-active-icon: #ffffff;
+  --ws-avatar-bg: linear-gradient(135deg, #e9dff8, #b79ee0);
+  --ws-avatar-text: #35244f;
+  --ws-logo-start: #b79ee0;
+  --ws-logo-end: #7656a8;
+  --ws-accent: #7656a8;
+  --ws-accent-hover: #634593;
+  --ws-accent-text: #5b3f8c;
+  --ws-accent-soft: #e9dff8;
+  --ws-accent-border: #d3c3ee;
+  --ws-focus: #7656a8;
+  --ws-focus-dark: #e9dff8;
+  --ws-hero-bg:
+    radial-gradient(ellipse at 84% 10%, rgb(183 158 224 / 46%), transparent 42%),
+    linear-gradient(115deg, #35244f 0%, #4f3878 55%, #7656a8 100%);
+  --ws-hero-eyebrow: #e9dff8;
+  --ws-hero-text: #f1eafb;
+  --ws-hero-btn-text: #35244f;
+  --ws-hero-line: rgb(233 223 248 / 70%);
+  --ws-hero-glyph: #e9dff8;
+  --ws-node-1: #e9dff8;
+  --ws-node-2: #f3c6dc;
+  --ws-node-3: #b79ee0;
+  --ws-node-4: #cfe6d8;
+  --ws-role-pill-bg: #e9dff8;
+  --ws-role-pill-border: #d3c3ee;
+  --ws-role-pill-text: #4a3273;
+  --ws-tone-1-bg: linear-gradient(135deg, #e9dff8, #f7f3fd);
+  --ws-tone-1-border: #d3c3ee;
+  --ws-tone-1-accent: #7656a8;
+  --ws-tone-1-text: #5b3f8c;
+  --ws-tone-2-bg: linear-gradient(135deg, #f8e6ef, #fdf5f9);
+  --ws-tone-2-border: #efc9dc;
+  --ws-tone-2-accent: #b8528a;
+  --ws-tone-2-text: #8c2f63;
+  --ws-tone-3-bg: linear-gradient(135deg, #e6f1ea, #f5faf7);
+  --ws-tone-3-border: #c5dfcf;
+  --ws-tone-3-accent: #4f9a72;
+  --ws-tone-3-text: #2d6a4a;
+  --ws-tone-4-bg: linear-gradient(135deg, #f1ebf9, #faf8fd);
+  --ws-tone-4-border: #dcd0ee;
+  --ws-tone-4-accent: #9a82c4;
+  --ws-tone-4-text: #4a3273;
+}
+
+/* ---------- Layout ---------- */
+
+.ph-layout {
+  display: grid;
+  grid-template-columns: minmax(240px, 340px) minmax(0, 1fr);
+  gap: 1.25rem;
+  align-items: start;
+}
+@media (max-width: 960px) {
+  .ph-layout { grid-template-columns: minmax(0, 1fr); }
+}
+
+.ph-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 0.5rem; }
+.ph-item {
+  width: 100%;
+  text-align: left;
+  display: grid;
+  gap: 0.2rem;
+  padding: 0.7rem 0.85rem;
+  border: 1px solid var(--ws-accent-border);
+  border-radius: 12px;
+  background: #fff;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+.ph-item:hover { border-color: var(--ws-accent); }
+.ph-item.is-selected { border-color: var(--ws-accent); background: var(--ws-accent-soft); box-shadow: inset 3px 0 0 var(--ws-accent); }
+.ph-item-top { display: flex; justify-content: space-between; gap: 0.6rem; align-items: flex-start; }
+.ph-meta { color: #5c5470; font-size: 0.85rem; margin: 0; }
+
+.ph-tabs { display: flex; flex-wrap: wrap; gap: 0.4rem; margin: 0 0 1rem; }
+.ph-tab {
+  border: 1px solid var(--ws-accent-border);
+  background: #fff;
+  color: var(--ws-accent-text);
+  border-radius: 999px;
+  padding: 0.35rem 0.85rem;
+  font: inherit;
+  font-size: 0.86rem;
+  cursor: pointer;
+}
+.ph-tab:hover { background: var(--ws-accent-soft); }
+.ph-tab.is-active { background: var(--ws-accent); border-color: var(--ws-accent); color: #fff; }
+.ph-tab:focus-visible, .ph-item:focus-visible { outline: 3px solid var(--ws-focus); outline-offset: 2px; }
+
+.ph-facts { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 0.6rem; margin: 0 0 1rem; }
+.ph-facts div { background: var(--ws-accent-soft); border-radius: 10px; padding: 0.55rem 0.75rem; }
+.ph-facts dt { font-size: 0.74rem; text-transform: uppercase; letter-spacing: 0.04em; color: #5c5470; }
+.ph-facts dd { margin: 0.1rem 0 0; font-weight: 600; overflow-wrap: anywhere; white-space: pre-wrap; }
+
+.ph-records { list-style: none; margin: 0; padding: 0; display: grid; gap: 0.7rem; }
+.ph-record { border: 1px solid var(--ws-accent-border); border-left: 4px solid var(--ws-accent); border-radius: 12px; padding: 0.8rem 1rem; background: #fff; display: grid; gap: 0.4rem; }
+.ph-record.is-closed { border-left-color: #b3acc2; background: #fbfafd; }
+.ph-record-top { display: flex; justify-content: space-between; gap: 0.6rem; flex-wrap: wrap; align-items: flex-start; }
+.ph-record h4 { margin: 0; font-size: 1rem; overflow-wrap: anywhere; }
+.ph-record p { margin: 0; overflow-wrap: anywhere; white-space: pre-wrap; }
+.ph-actions { display: flex; flex-wrap: wrap; gap: 0.5rem; align-items: center; }
+.ph-section-head { display: flex; justify-content: space-between; gap: 0.75rem; flex-wrap: wrap; align-items: center; margin: 0 0 0.8rem; }
+.ph-section-head h3 { margin: 0; }
+
+.ph-form { border: 1px solid var(--ws-accent-border); border-radius: 14px; padding: 1rem; background: #fdfcff; margin: 0 0 1rem; }
+.ph-form-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 0.2rem 1rem; }
+.ph-form-grid .ph-wide { grid-column: 1 / -1; }
+.ph-check { display: flex; gap: 0.55rem; align-items: flex-start; }
+.ph-check input { margin-top: 0.25rem; }
+
+/* An AI draft is visibly not a record until the Physician saves it. */
+.ph-draft { border: 2px dashed var(--ws-accent); border-radius: 14px; padding: 0.9rem 1rem; background: var(--ws-accent-soft); display: grid; gap: 0.5rem; }
+.ph-draft-tag { display: inline-block; width: fit-content; font-size: 0.72rem; font-weight: 700; text-transform: uppercase; letter-spacing: 0.05em; background: #35244f; color: #fff; border-radius: 999px; padding: 0.15rem 0.6rem; }
+.ph-draft dl { margin: 0; display: grid; gap: 0.3rem; }
+.ph-draft dt { font-size: 0.74rem; text-transform: uppercase; letter-spacing: 0.04em; color: #4a3273; }
+.ph-draft dd { margin: 0; overflow-wrap: anywhere; white-space: pre-wrap; }
+
+.ph-compare { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 0.8rem; }
+.ph-compare > div { border: 1px solid var(--ws-accent-border); border-radius: 12px; padding: 0.7rem 0.9rem; background: #fff; }
+.ph-compare h4 { margin: 0 0 0.3rem; font-size: 0.8rem; text-transform: uppercase; letter-spacing: 0.04em; color: #5c5470; }
+.ph-compare p { margin: 0; overflow-wrap: anywhere; white-space: pre-wrap; }
+.ph-compare .ph-proposed { border-color: var(--ws-accent); background: var(--ws-accent-soft); }
+
+.ph-chat { display: grid; gap: 0.8rem; margin: 0 0 1rem; padding: 0; list-style: none; }
+.ph-turn { display: grid; gap: 0.45rem; }
+.ph-bubble { border-radius: 14px; padding: 0.7rem 0.9rem; overflow-wrap: anywhere; white-space: pre-wrap; max-width: 62rem; }
+.ph-bubble-me { background: var(--ws-accent); color: #fff; justify-self: end; }
+.ph-bubble-ai { background: #fff; border: 1px solid var(--ws-accent-border); justify-self: start; }
+.ph-decision { display: flex; flex-wrap: wrap; gap: 0.5rem; align-items: center; font-size: 0.85rem; color: #5c5470; }

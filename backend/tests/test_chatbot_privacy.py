@@ -190,7 +190,7 @@ class EndpointTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(body["state_token"])
 
 
-FLAG = {"HASF_CHAT_HISTORY_ENABLED": "true"}
+FLAG: dict[str, str] = {}  # chat history is always available; only the database migration gates it
 
 
 CHAT, TURN = str(uuid.uuid4()), str(uuid.uuid4())
@@ -268,14 +268,20 @@ class Base(unittest.IsolatedAsyncioTestCase):
 
 
 class FlagTests(Base):
-    async def test_off_by_default_keeps_legacy_response_and_makes_no_db_calls(self):
-        os.environ.pop("HASF_CHAT_HISTORY_ENABLED", None)
+    async def test_without_chat_and_turn_ids_the_turn_is_answered_in_the_original_shape_and_never_saved(self):
         response, fake, _, _ = await self.chat({"message": "How do corrections work?"}, env={})
-        self.assertEqual(response.json(), {"reply": "A Physician reviews each request.", "decision": "Allow",
-                                           "intent": "explain_process", "mode": "answer", "state_token": None,
-                                           "reason_code": "low_risk_permitted",
-                                           "reason": explain("low_risk_permitted"),
-                                           "data_access": "none"})
+        data = response.json()
+        self.assertEqual(data["reply"], "A Physician reviews each request.")
+        self.assertNotIn("save_status", data)  # the legacy response shape is unchanged
+        self.assertEqual(fake.calls, [])
+
+    async def test_missing_history_migration_still_answers_but_reports_history_unavailable(self):
+        from tests.readiness_support import migrations_missing
+        with migrations_missing("chat_history"):
+            response, fake, _, _ = await self.chat({"message": "How do corrections work?", **self.ids()})
+        data = response.json()
+        self.assertEqual((response.status_code, data["reply"], data["save_status"]),
+                         (200, "A Physician reviews each request.", "disabled"))
         self.assertEqual(fake.calls, [])
 
     async def test_client_cannot_supply_user_id(self):
@@ -586,16 +592,19 @@ class HistoryRouteTests(unittest.IsolatedAsyncioTestCase):
                                          rpc=AsyncMock(return_value=[{"role": "system", "content": "x", "created_at": "t"}]))
         self.assertEqual(response.status_code, 503)
 
-    async def test_reads_are_hidden_when_disabled(self):
+    async def test_reads_report_migration_required_when_the_history_functions_are_missing(self):
+        from tests.readiness_support import migrations_missing
         for path in ("/api/patient/assistant/chats", f"/api/patient/assistant/chats/{CHAT}"):
-            response, rpc = await self.request("GET", path, env={"HASF_CHAT_HISTORY_ENABLED": "false"})
-            self.assertEqual(response.status_code, 404)
+            with migrations_missing("chat_history"):
+                response, rpc = await self.request("GET", path)
+            self.assertEqual((response.status_code, response.json()["code"]), (503, "migration_required"))
             rpc.assert_not_called()
 
-    async def test_delete_works_even_when_persistence_disabled(self):
-        response, rpc = await self.request("DELETE", f"/api/patient/assistant/chats/{CHAT}",
-                                           rpc=AsyncMock(return_value=True), current=user(uid=5),
-                                           env={"HASF_CHAT_HISTORY_ENABLED": "false"})
+    async def test_delete_works_even_when_history_saving_is_unavailable(self):
+        from tests.readiness_support import migrations_missing
+        with migrations_missing("chat_history"):
+            response, rpc = await self.request("DELETE", f"/api/patient/assistant/chats/{CHAT}",
+                                               rpc=AsyncMock(return_value=True), current=user(uid=5))
         self.assertEqual(response.status_code, 204)
         rpc.assert_awaited_once_with("delete_patient_chat", {"p_user_id": 5, "p_chat_id": CHAT})
 
@@ -695,7 +704,7 @@ class RestoreEndpointTests(unittest.IsolatedAsyncioTestCase):
             user_id=2, email="p@example.test", role=Role.PATIENT, permissions=ALL
         )
         try:
-            with patch.dict(os.environ, env or {"HASF_CHAT_HISTORY_ENABLED": "true"}), \
+            with patch.dict(os.environ, env or {}), \
                  patch("app.main._chat_history_rpc", rpc), \
                  patch("app.main._write_chat_audit", AsyncMock()):
                 async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://t") as client:
@@ -745,7 +754,7 @@ class SaveStatusTests(unittest.IsolatedAsyncioTestCase):
         )
         ids = {"chat_id": CHAT, "turn_id": str(uuid.uuid4()), "is_new_chat": True}
         try:
-            with patch.dict(os.environ, {"HASF_CHAT_HISTORY_ENABLED": "true"}), \
+            with patch.dict(os.environ, {}), \
                  patch("app.main.recognize_intent", AsyncMock(return_value=recognition)), \
                  patch("app.main._chat_history_rpc", rpc), \
                  patch("app.main._write_chat_audit", AsyncMock()), \

@@ -31,6 +31,7 @@ export const APPOINTMENT_STATUS = {
   Rejected: { label: "Not approved", tone: "block", help: "This request could not be approved." },
   Cancelled: { label: "Cancelled", tone: "inactive", help: "You cancelled this request." },
   Completed: { label: "Completed", tone: "approved", help: "This appointment is finished." },
+  "No-show": { label: "Missed appointment", tone: "inactive", help: "You did not attend this appointment. You can request a new one." },
 };
 
 export function appointmentStatus(status) {
@@ -41,7 +42,7 @@ export const GROUPS = [
   { key: "upcoming", label: "Upcoming", empty: "You have no confirmed upcoming appointments." },
   { key: "pending", label: "Pending", empty: "You have no pending requests." },
   { key: "completed", label: "Completed", empty: "No completed appointments yet." },
-  { key: "rejected", label: "Rejected / cancelled", empty: "No rejected or cancelled requests." },
+  { key: "rejected", label: "Rejected / cancelled", empty: "No rejected, cancelled or missed requests." },
 ];
 
 /** Buckets the API items by their server-assigned group. Unknown groups are dropped, not guessed. */

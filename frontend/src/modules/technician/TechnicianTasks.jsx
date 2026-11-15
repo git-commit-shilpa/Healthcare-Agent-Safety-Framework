@@ -13,8 +13,7 @@ import {
 } from "../../shared/workspaceUi.jsx";
 import TaskDetailPanel from "./TaskDetailPanel.jsx";
 import { listTasks } from "./technicianApi.js";
-import { readFeatureFlags } from "../../app/features.js";
-import { TASK_GROUPS, categoryLabel, filterTasks, groupCounts, scopeTasks, statusMeta } from "./technician.js";
+import { TASK_GROUPS, categoryLabel, effectiveStatus, filterTasks, groupCounts, scopeTasks, statusMeta } from "./technician.js";
 
 const COPY = {
   tasks: {
@@ -33,14 +32,13 @@ const COPY = {
 
 export default function TechnicianTasksPage({ scope = "tasks" }) {
   const copy = COPY[scope] ?? COPY.tasks;
-  const appointmentsOn = readFeatureFlags().appointments;
   const { session } = useOutletContext();
   const token = session.access_token;
   const tasks = useRemote(() => listTasks(token), [token]);
   const [group, setGroup] = useState("needs_review");
   const [selectedId, setSelectedId] = useState(null);
 
-  const items = scopeTasks(tasks.data?.items ?? [], scope, appointmentsOn);
+  const items = scopeTasks(tasks.data?.items ?? [], scope);
   const visible = filterTasks(items, group);
   const counts = groupCounts(items);
 
@@ -88,7 +86,7 @@ export default function TechnicianTasksPage({ scope = "tasks" }) {
           {visible.length > 0 && (
             <ul className="tc-list" aria-label="Requests">
               {visible.map((task) => {
-                const status = statusMeta(task.status);
+                const status = statusMeta(effectiveStatus(task));
                 return (
                   <li key={task.task_id}>
                     <button

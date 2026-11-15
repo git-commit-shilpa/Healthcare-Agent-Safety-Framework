@@ -9,6 +9,7 @@ import {
 import {
   adminSessionExpiredEvent,
   apiBaseUrl,
+  backendFetch,
   getApiJson,
   readApiResponse,
 } from "../shared/apiClient.js";
@@ -151,7 +152,7 @@ export function AuthProvider({ children }) {
       if (endSession) {
         const accessToken = authRef.current.session?.access_token;
         if (accessToken) {
-          void fetch(`${apiBaseUrl}/admin/session/logout`, {
+          void backendFetch(`${apiBaseUrl}/admin/session/logout`, {
             method: "POST",
             headers: { Authorization: `Bearer ${accessToken}` },
           })
@@ -180,7 +181,7 @@ export function AuthProvider({ children }) {
       if (!accessToken) return;
 
       try {
-        const response = await fetch(`${apiBaseUrl}/admin/session/activity`, {
+        const response = await backendFetch(`${apiBaseUrl}/admin/session/activity`, {
           method: "POST",
           headers: { Authorization: "Bearer " + accessToken },
         });
@@ -250,7 +251,7 @@ export function AuthProvider({ children }) {
     let backendLogoutError = null;
     if (isAdmin && currentAuth.session?.access_token && !bestEffort) {
       try {
-        const response = await fetch(`${apiBaseUrl}/admin/session/logout`, {
+        const response = await backendFetch(`${apiBaseUrl}/admin/session/logout`, {
           method: "POST",
           headers: { Authorization: "Bearer " + currentAuth.session.access_token },
         });

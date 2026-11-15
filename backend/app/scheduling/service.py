@@ -41,6 +41,7 @@ STATUS_LABELS = {
     "Rejected": "Not approved",
     "Cancelled": "Cancelled",
     "Completed": "Completed",
+    "No-show": "Missed appointment",
 }
 _CANCELLABLE = ("Pending Confirmation", "Needs Information")
 CONFIRM_REQUIRED = "Please review the summary and confirm before sending your request."

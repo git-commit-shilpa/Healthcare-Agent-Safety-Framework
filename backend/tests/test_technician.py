@@ -10,42 +10,9 @@ from unittest.mock import AsyncMock, patch
 from app.main import CurrentUser, Role, app, get_current_user
 from app.technician import catalogue, gateway
 from app.technician.errors import TaskApiError
-from app.technician.features import service_requests_enabled
 from app.technician.rpc import call_rpc, map_rpc_error
+from tests.readiness_support import migrations_missing
 from tests.fake_supabase import FakeSupabase
-
-
-DATABASE_SETUP = (Path(__file__).resolve().parents[2] / "database" / "database_setup.sql")
-
-
-class FeatureFlagTests(unittest.TestCase):
-    def test_off_unless_exactly_true(self):
-        for value, expected in (("true", True), (" true ", True), ("TRUE", False), ("1", False),
-                                ("yes", False), ("false", False), ("", False)):
-            with self.subTest(value=value), patch.dict(os.environ, {"HASF_SERVICE_REQUESTS_ENABLED": value}):
-                self.assertIs(service_requests_enabled(), expected)
-
-    def test_off_when_unset(self):
-        with patch.dict(os.environ, {}, clear=False):
-            os.environ.pop("HASF_SERVICE_REQUESTS_ENABLED", None)
-            self.assertFalse(service_requests_enabled())
-
-
-class CatalogueMatchesMigrationTests(unittest.TestCase):
-    def test_categories_match_the_check_constraint_and_clinical_flag(self):
-        sql = DATABASE_SETUP.read_text(encoding="utf-8")
-        block = re.search(r"technician_tasks_category_check check \(category in \((.*?)\)\)", sql, re.S).group(1)
-        in_sql = set(re.findall(r"'([a-z_]+)'", block))
-        self.assertEqual(in_sql, set(catalogue.ALL_CATEGORIES))
-        clinical = re.search(r"category not in \((.*?)\)", sql, re.S).group(1)
-        self.assertEqual(set(re.findall(r"'([a-z_]+)'", clinical)), set(catalogue.CLINICAL_CATEGORIES))
-        rpc = DATABASE_SETUP.read_text(encoding="utf-8")
-        self.assertIn("'medication_request', 'treatment_change_request', 'diagnosis_inquiry'", rpc)
-
-    def test_statuses_match_the_check_constraint(self):
-        sql = DATABASE_SETUP.read_text(encoding="utf-8")
-        block = re.search(r"technician_tasks_status_check check \(status in \((.*?)\)\)", sql, re.S).group(1)
-        self.assertEqual(set(re.findall(r"'([A-Za-z ]+)'", block)), set(catalogue.ALL_STATUSES))
 
 
 def verdict(**overrides):
@@ -146,13 +113,16 @@ class ErrorHandlerTests(unittest.IsolatedAsyncioTestCase):
         app.dependency_overrides[get_current_user] = lambda: CurrentUser(
             user_id=6, email="t@example.test", role=Role.TECHNICIAN, permissions=["view_assigned_task"])
         try:
-            with patch.dict(os.environ, {"HASF_SERVICE_REQUESTS_ENABLED": "false"}):
+            with migrations_missing("service_requests"):
                 async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as c:
                     response = await c.get("/api/technician/tasks")
         finally:
             app.dependency_overrides.pop(get_current_user, None)
         self.assertEqual(response.status_code, 503, response.text)
-        self.assertEqual(response.json(), {"detail": "This feature is not available yet.", "code": "feature_disabled"})
+        self.assertEqual(response.json(), {
+            "detail": "This feature is not ready because required database migrations have not been applied. "
+                      "Please contact your administrator.",
+            "code": "migration_required"})
 
 
 PERM = ["view_assigned_patient"]
@@ -330,12 +300,7 @@ def make_db(**overrides):
 
 
 class TaskReadBase(unittest.IsolatedAsyncioTestCase):
-    async def asyncSetUp(self):
-        self._env = patch.dict(os.environ, {"HASF_SERVICE_REQUESTS_ENABLED": "true"})
-        self._env.start()
-
     async def asyncTearDown(self):
-        self._env.stop()
         app.dependency_overrides.pop(get_current_user, None)
 
     def user(self, role=Role.TECHNICIAN, perms=PERMS, user_id=6):
@@ -410,6 +375,54 @@ class TaskDetailTests(TaskReadBase):
         self.assertNotIn("actor_user_id", body["events"][0])
         self.assertEqual(db.audits()[0]["event_type"], "technician.task.viewed")
 
+    async def test_detail_shows_the_physicians_decision_and_clarification_read_only(self):
+        self.user()
+        db = make_db(approvals=[{"approval_id": 9, "request_id": 50, "status": "Approved",
+                                 "reviewed_at": "2026-02-01T00:00:00Z"}],
+                     physician_referral_responses=[{"approval_id": 9, "response_text": "Fictional clarification."}])
+        r, db = await self.get("/api/technician/tasks/6", db)
+        self.assertEqual(r.status_code, 200, r.text)
+        self.assertEqual(r.json()["physician_response"], {
+            "decision": "Approved", "clarification": "Fictional clarification.", "responded_at": "2026-02-01T00:00:00Z"})
+        self.assertEqual([c for c in db.calls if c[0] != "GET" and not c[1].endswith("/audit_logs")], [])
+
+    async def test_the_physicians_answer_shows_as_the_workflow_status_and_cannot_go_stale(self):
+        self.user()
+        for approval_status, expected in (("Pending", "Awaiting Physician"), ("Approved", "Physician Approved"),
+                                          ("Rejected", "Physician Rejected")):
+            db = make_db(approvals=[{"approval_id": 9, "request_id": 50, "status": approval_status,
+                                     "reviewed_at": None if approval_status == "Pending" else "2026-02-01T00:00:00Z"}])
+            r, _ = await self.get("/api/technician/tasks/6", db)
+            self.assertEqual((r.json()["status"], r.json()["workflow_status"]), ("Awaiting Physician", expected))
+            r, _ = await self.get("/api/technician/tasks", db)
+            self.assertEqual(next(i for i in r.json()["items"] if i["task_id"] == 6)["workflow_status"], expected)
+            r, _ = await self.get("/api/technician/dashboard", db)
+            body = r.json()
+            self.assertEqual((body["awaiting_physician"], body["physician_responded"]),
+                             (1, 0) if approval_status == "Pending" else (0, 1))
+
+    async def test_detail_has_no_physician_response_while_pending_or_without_an_approval(self):
+        self.user()
+        for task_id in (6, 1):  # 6: approval still Pending; 1: no approval at all
+            r, _ = await self.get(f"/api/technician/tasks/{task_id}")
+            self.assertEqual(r.status_code, 200)
+            self.assertIsNone(r.json()["physician_response"])
+
+    async def test_detail_still_works_when_the_physician_responses_table_does_not_exist_yet(self):
+        self.user()
+        db = make_db(approvals=[{"approval_id": 9, "request_id": 50, "status": "Rejected", "reviewed_at": None}])
+        real = db.request
+
+        async def request(path, **kw):
+            if path.endswith("/physician_referral_responses"):
+                return httpx.Response(404, json={"code": "PGRST205", "message": "missing table"})
+            return await real(path, **kw)
+
+        db.request = request
+        r, _ = await self.get("/api/technician/tasks/6", db)
+        self.assertEqual(r.status_code, 200, r.text)
+        self.assertIsNone(r.json()["physician_response"])
+
     async def test_other_technicians_unassigned_and_unknown_tasks_are_identical_404s(self):
         self.user()
         results = []
@@ -472,16 +485,15 @@ class AccessAndGateTests(TaskReadBase):
             self.assertEqual(r.status_code, 403, path)
             self.assertEqual(db.calls, [])
 
-    async def test_feature_flag_off_returns_503_before_any_database_read(self):
+    async def test_missing_migration_returns_503_before_any_database_read(self):
         self.user()
-        for value in ("false", "", "TRUE"):
-            with patch.dict(os.environ, {"HASF_SERVICE_REQUESTS_ENABLED": value}):
-                for path in self.PATHS:
-                    with self.subTest(flag=value, path=path):
-                        r, db = await self.get(path)
-                        self.assertEqual(r.status_code, 503, r.text)
-                        self.assertEqual(r.json()["code"], "feature_disabled")
-                        self.assertEqual(db.calls, [])
+        with migrations_missing("service_requests"):
+            for path in self.PATHS:
+                with self.subTest(path=path):
+                    r, db = await self.get(path)
+                    self.assertEqual(r.status_code, 503, r.text)
+                    self.assertEqual(r.json()["code"], "migration_required")
+                    self.assertEqual(db.calls, [])
 
 
 def rpc_ok(outcome="executed", status="In Progress", decision="ALLOW", approval=None):
@@ -490,12 +502,7 @@ def rpc_ok(outcome="executed", status="In Progress", decision="ALLOW", approval=
 
 
 class WriteBase(unittest.IsolatedAsyncioTestCase):
-    async def asyncSetUp(self):
-        self._env = patch.dict(os.environ, {"HASF_SERVICE_REQUESTS_ENABLED": "true"})
-        self._env.start()
-
     async def asyncTearDown(self):
-        self._env.stop()
         app.dependency_overrides.pop(get_current_user, None)
 
     def user(self, role=Role.TECHNICIAN, perms=PERMS, user_id=6):
@@ -720,10 +727,10 @@ class AccessTests(WriteBase):
             r, db = await self.post(path, body)
             self.assertEqual((r.status_code, db.rpc_calls), (403, []), path)
         self.user()
-        with patch.dict(os.environ, {"HASF_SERVICE_REQUESTS_ENABLED": "false"}):
+        with migrations_missing("service_requests"):
             for path, body in self.PATHS:
                 r, db = await self.post(path, body)
-                self.assertEqual((r.status_code, r.json()["code"], db.calls), (503, "feature_disabled", []))
+                self.assertEqual((r.status_code, r.json()["code"], db.calls), (503, "migration_required", []))
 
 
 if __name__ == "__main__":

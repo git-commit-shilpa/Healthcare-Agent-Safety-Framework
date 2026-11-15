@@ -4,6 +4,7 @@ import { describeError } from "../../shared/taskApi.js";
 import { useRemote } from "../../shared/useRemote.js";
 import { Badge, ErrorMessage, LoadingMessage } from "../../shared/workspaceUi.jsx";
 import AppointmentDecisionForm from "./AppointmentDecisionForm.jsx";
+import NoShowForm from "./NoShowForm.jsx";
 import AppointmentSummary from "./AppointmentSummary.jsx";
 import CorrectionCoordination from "./CorrectionCoordination.jsx";
 import DecisionForm from "./DecisionForm.jsx";
@@ -15,8 +16,11 @@ import {
   MAX_PATIENT_MESSAGE,
   actorLabel,
   canComplete,
+  canRecordNoShow,
+  completionHint,
   canStartReview,
   categoryLabel,
+  effectiveStatus,
   eventLabel,
   formatDateTime,
   statusMeta,
@@ -137,11 +141,11 @@ export default function TaskDetailPanel({ taskId, token, onChanged }) {
   if (detail.status === "loading" && !detail.data) return <LoadingMessage>Loading request…</LoadingMessage>;
   if (detail.status === "error") return <ErrorMessage message={detail.error} onRetry={detail.reload} />;
   if (detail.status === "unavailable") {
-    return <p className="ws-callout ws-callout-info" role="status">Task management is not enabled yet.</p>;
+    return <p className="ws-callout ws-callout-info" role="status">Task management is not ready yet. Please contact your administrator.</p>;
   }
   const task = detail.data;
   if (!task) return null;
-  const status = statusMeta(task.status);
+  const status = statusMeta(effectiveStatus(task));
   const approval = APPROVAL_META[task.approval_status] ?? APPROVAL_META.none;
   const closed = ["Completed", "Declined", "Cancelled"].includes(task.status);
 
@@ -181,6 +185,18 @@ export default function TaskDetailPanel({ taskId, token, onChanged }) {
         </section>
       )}
 
+      {task.physician_response && (
+        <section className="tc-block" aria-label="Physician response">
+          <h4>Physician response</h4>
+          <p>
+            <strong>{task.physician_response.decision === "Approved" ? "Approved" : "Rejected"}</strong>
+            {task.physician_response.responded_at ? ` · ${new Date(task.physician_response.responded_at).toLocaleString()}` : ""}
+          </p>
+          {task.physician_response.clarification && <p>{task.physician_response.clarification}</p>}
+          <p className="ws-muted">Visible to the care team only. Never shown to patients.</p>
+        </section>
+      )}
+
       <section className="tc-block" aria-label="History">
         <h4>History</h4>
         <History appointment={Boolean(task.appointment)} events={task.events} />
@@ -216,6 +232,8 @@ export default function TaskDetailPanel({ taskId, token, onChanged }) {
       {canComplete(task) && (
         <CompleteForm appointment={Boolean(task.appointment)} onDone={() => refreshAll()} taskId={task.task_id} token={token} />
       )}
+      {completionHint(task) && <p className="ws-callout ws-callout-info" role="status">{completionHint(task)}</p>}
+      {canRecordNoShow(task) && <NoShowForm onDone={() => refreshAll()} taskId={task.task_id} token={token} />}
       {closed && <p className="ws-form-note">This request is closed. History is kept for the audit trail.</p>}
     </article>
   );

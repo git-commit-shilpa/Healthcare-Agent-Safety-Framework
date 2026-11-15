@@ -1,114 +1,72 @@
 # Healthcare Agent Safety Framework (HASF)
 
-A healthcare portal where an AI assistant is kept inside safety rules. Every request is checked by
-role-based permissions and a guardrail that decides **ALLOW**, **BLOCK** or **ESCALATE (HOLD)**.
-Changes to a medical record are never made by the AI: a Patient's correction request goes to a
-Technician first, then to the assigned Physician, who alone can approve it.
+A healthcare portal for Patients, Technicians, Physicians and Admins where an AI assistant is kept inside safety rules.
+Every request is checked by role-based permissions and a guardrail that decides **ALLOW**, **BLOCK** or **ESCALATE**.
+The AI never changes a medical record: corrections and clinical drafts always wait for a human to approve them.
 
-Stack: React + Vite frontend, FastAPI backend, Supabase (Auth + PostgreSQL), and a local Ollama model
-with NVIDIA NeMo Guardrails for the Patient assistant.
+Stack: React + Vite frontend, FastAPI backend, Supabase (Auth + PostgreSQL), and a local Ollama model with NVIDIA NeMo Guardrails.
 
-## Roles
+> ## Shared Supabase project: do NOT run migrations
+> If you use the existing shared Supabase project, **never run, paste or apply any database script or migration**.
+> The database is already set up and is administered separately; schema scripts are not part of this repository.
+> If the app says "required database migrations have not been applied", tell the database administrator. Do not try to fix it yourself.
 
-| Role | What they can do | Frontend | Backend (`backend/app/`) |
-| --- | --- | --- | --- |
-| Patient | View their own record, ask the AI assistant, request corrections, service requests and appointments | `frontend/src/modules/patient/` | `main.py` (record, corrections, assistant), `patient_chat.py`, `intent_recognizer.py`, `action_gateway.py`, `safety_rules.py`, `third_party_access.py`, `service_requests/`, `scheduling/` |
-| Technician | Review assigned patients' requests, coordinate corrections, confirm appointments | `frontend/src/modules/technician/` | `technician/` |
-| Physician | Approve or reject correction requests, set a weekly schedule | not built yet | `scheduling/physician_*`; contract in [PHYSICIAN_INTEGRATION_CONTRACT.md](./PHYSICIAN_INTEGRATION_CONTRACT.md) |
-| Admin | Manage users, view permissions, AI request activity and audit logs | `frontend/src/modules/admin/` | `main.py` (`/api/admin/*`), `ai_request_analysis.py`, `ai_audit_log_analysis.py` |
+## Prerequisites
 
-How the pieces decide what is allowed:
+Windows 10/11 with internet access for the first setup. `SETUP.bat` checks these and offers to install anything missing:
 
-1. A message from a Patient first goes through fixed safety rules (emergencies, prescriptions,
-   another person's information) that never reach the model.
-2. The model only proposes an intent; `action_gateway.py` decides Allow, Block or Escalate from the
-   user's role and permissions.
-3. Records are only read for the signed-in Patient. A request for anyone else's information is a Block.
-4. Each decision is written to `audit_logs` without message text.
+- Python 3.11 or 3.12
+- Node.js 20 or newer (includes npm)
+- [Ollama](https://ollama.com) (only the AI assistant needs it; login and all other pages work without it)
 
-## Repository layout
+You also need the Supabase project URL, publishable key and service-role key from the project owner.
 
-```text
-database/    database_setup.sql, demo_seed.sql, optional_016_*.sql
-backend/     app/ (FastAPI), guardrails/ (NeMo configs), tests/
-frontend/    src/app, src/shared, src/modules/{admin,patient,technician}
-```
+## One-click setup (once)
 
-## Set up the database
+1. Get the code: `git clone <repository-url>`, or download the ZIP and *Extract All* (any folder, spaces are fine).
+2. Double-click **`SETUP.bat`**. It installs the dependencies, creates `backend\.env` and `frontend\.env`, asks only for the values that
+   are missing (secrets are typed hidden and never shown), and downloads the `qwen2.5:3b` AI model if it is missing (about 2 GB).
+   Running it again is safe and never overwrites what you already configured.
 
-Use a new Supabase project (or any PostgreSQL 15+ with Supabase's `auth` schema).
+## Start and stop
 
-1. In the SQL Editor, run [`database/database_setup.sql`](./database/database_setup.sql). It creates the
-   tables, row-level security, grants, permission rows, triggers and functions in one transaction.
-2. In **Authentication → Providers**, enable Email. Accounts are invited by an Admin in the app;
-   there is no public sign-up. Allow `http://localhost:5173/set-password` under
-   **Authentication → URL Configuration**.
-3. Create your first Admin: add an Auth user in Supabase, then insert a matching row in
-   `public.users` with role `Admin` and the Auth user's id in `auth_user_id`.
-4. Optional demo schedule: edit the Physician email in [`database/demo_seed.sql`](./database/demo_seed.sql)
-   and run it, so patients can book appointments.
+- **`START_HASF.bat`**: starts Ollama (if needed), the backend and the frontend, waits until they answer, and opens <http://localhost:5173>.
+  Starting twice does not create duplicates.
+- **`STOP_HASF.bat`**: stops only what HASF started.
+- **`CHECK_SETUP.bat`**: explains problems in plain language (tools, dependencies, configuration, Supabase connection, ports, CORS, the API, the proxy and Ollama).
+- **`UPDATE_HASF.bat`**: refreshes dependencies only. It never pulls code or changes your `.env` files.
 
-By default a Patient can have one open correction request at a time. To allow several (useful for demos),
-run [`database/optional_016_allow_multiple_corrections.sql`](./database/optional_016_allow_multiple_corrections.sql);
-[`optional_016_rollback.sql`](./database/optional_016_rollback.sql) undoes it.
+Logs are in `logs\` (`backend.log`, `backend.error.log`, `frontend.log`, `frontend.error.log`).
 
-## Configure
+## Environment configuration
 
-```powershell
-Copy-Item frontend\.env.example frontend\.env
-Copy-Item backend\.env.example backend\.env
-```
+`SETUP.bat` creates these files from the `.env.example` files. They are ignored by Git: never commit, email or paste them.
+There are no feature flags; every module is always available, subject to sign-in, role and permission checks.
 
-- `frontend/.env`: `VITE_SUPABASE_URL` and `VITE_SUPABASE_PUBLISHABLE_KEY` (public values only).
-- `backend/.env`: `SUPABASE_URL`, `SUPABASE_KEY` (publishable key) and `SUPABASE_SERVICE_ROLE_KEY`
-  (server-side only; never put it in the frontend). `FRONTEND_URL` defaults to `http://localhost:5173`.
-- Feature flags in `backend/.env`: `HASF_CHAT_HISTORY_ENABLED`, `HASF_SERVICE_REQUESTS_ENABLED`, and
-  `HASF_APPOINTMENTS_ENABLED` (needs service requests on too). All default to `false`.
-- AI assistant: install [Ollama](https://ollama.com), run `ollama pull qwen2.5:3b`, and keep it running.
-  `OLLAMA_URL` and `OLLAMA_MODEL` override the defaults. If Ollama is down the assistant reports it
-  is unavailable instead of guessing.
+| File | Variable | Purpose |
+| --- | --- | --- |
+| `backend/.env` | `SUPABASE_URL`, `SUPABASE_KEY` | Project URL and publishable key |
+| `backend/.env` | `SUPABASE_SERVICE_ROLE_KEY` | **Server only.** Never put it in the frontend or in a `VITE_` variable |
+| `backend/.env` | `FRONTEND_URL` | Defaults to `http://localhost:5173` |
+| `backend/.env` | `OLLAMA_URL`, `OLLAMA_MODEL` | Default `http://127.0.0.1:11434` and `qwen2.5:3b` |
+| `frontend/.env` | `VITE_SUPABASE_URL`, `VITE_SUPABASE_PUBLISHABLE_KEY` | Public values only (same project as the backend) |
+| `frontend/.env` | `VITE_API_BASE_URL` | `/api` (same-origin proxy to the backend, no CORS setup needed) |
 
-## Run
+## Troubleshooting
 
-```powershell
-# backend
-cd backend
-python -m venv .venv
-.\.venv\Scripts\Activate.ps1
-python -m pip install -r requirements.txt
-python -m uvicorn app.main:app --reload --reload-dir app --port 8000
+Run **`CHECK_SETUP.bat`** first. Common messages:
 
-# frontend (second terminal)
-cd frontend
-npm install
-npm run dev
-```
+| Message | Meaning | What to do |
+| --- | --- | --- |
+| "The HASF backend is not reachable" | The backend is not running | Run `START_HASF.bat`; if it persists, `CHECK_SETUP.bat` |
+| "Could not reach the Supabase sign-in service" | Wrong `VITE_SUPABASE_URL`, no internet, VPN or firewall | Fix `frontend\.env`, restart HASF |
+| "Port 8000/5173 is already used by ..." | Another program owns the port | Close it (HASF never closes programs it did not start), or choose other ports in the same terminal first: `set HASF_BACKEND_PORT=18000` and `set HASF_FRONTEND_PORT=15173`, then run `START_HASF.bat` |
+| "Supabase rejected the key" / login always fails | A key was pasted incompletely or is outdated | Get the current keys from the project owner, clear that line in the `.env` file, run `SETUP.bat` |
+| "required database migrations have not been applied" | The shared database lacks a migration | Tell the database administrator. Do not apply anything |
+| The AI assistant is unavailable | Ollama is not running or the model is missing | Start Ollama and run `ollama pull qwen2.5:3b` (`SETUP.bat` does it) |
+| Invalid login credentials | Wrong e-mail or password | Ask an Admin to invite you again; there is no public sign-up |
 
-Open `http://localhost:5173`. API docs are at `http://localhost:8000/docs`, health at `/api/health`.
+Manual start (without the `.bat` files): in `backend`, `python -m venv .venv`, activate it, `python -m pip install -r requirements.txt`,
+`python -m uvicorn app.main:app --port 8000`; in `frontend`, `npm ci` then `npm run dev`.
 
-## Tests
-
-```powershell
-cd backend;  python -m pip install pytest; python -m pytest tests
-cd frontend; npm test
-```
-
-The backend tests use a fake Supabase and need no database or network; two checks need `nemoguardrails`
-installed. `backend/tests/pg/test_database_setup.py` builds an empty database from `database/database_setup.sql`
-and checks RLS, the correction workflow, double booking and concurrency. It is skipped unless you point it at a
-local throwaway PostgreSQL 15+ with the `psql` client (never Supabase):
-
-```powershell
-$env:HASF_PG_TEST_URI = "postgresql://postgres@127.0.0.1:5432/postgres"
-python -m pytest backend/tests/pg
-```
-
-## Admin notes
-
-- Admin sessions end after 10 minutes without activity; the backend also enforces this.
-- Admin AI responses exclude patient ids, free-text details and request contents. No Admin endpoint
-  returns patient medical records.
-- The **Ask AI** panel (permission `monitor_ai_requests`) answers only from the latest 100 sanitized
-  AI requests using the local Ollama model, and rejects questions about patient details.
-- Admins invite users from **User management**; Supabase emails the invitation and the person sets
-  their own password. Use a custom SMTP provider to invite addresses outside your Supabase team.
+Tests: `cd backend; python -m pip install pytest; python -m pytest tests` and `cd frontend; npm test; npm run build`.

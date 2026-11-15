@@ -166,6 +166,9 @@ class AdminInviteRequest(BaseModel):
     name: str = Field(min_length=1, max_length=120)
     email: EmailStr
     role: Role
+    # Patient onboarding (basic, non-clinical): ignored/refused for other roles.
+    age: int | None = Field(default=None, ge=0, le=120)
+    technician_user_id: int | None = Field(default=None, gt=0)
 
 
 class AdminInviteResponse(BaseModel):
@@ -173,6 +176,7 @@ class AdminInviteResponse(BaseModel):
     email: EmailStr
     role: Role
     invitation_sent: bool
+    onboarding: dict[str, Any] | None = None
 
 
 class AdminUserDeactivationResponse(BaseModel):
@@ -324,7 +328,7 @@ async def _request_supabase(
     api_key: str,
     bearer_token: str | None = None,
     params: dict[str, str] | None = None,
-    method: Literal["GET", "POST", "PUT", "PATCH"] = "GET",
+    method: Literal["GET", "POST", "PUT", "PATCH", "DELETE"] = "GET",
     json_body: dict[str, Any] | None = None,
     extra_headers: dict[str, str] | None = None,
 ) -> httpx.Response:
@@ -1209,9 +1213,9 @@ async def get_patient_correction_requests(
 async def _correction_coordination(user_id: int, request_ids: list[int]) -> dict[int, PatientCorrectionCoordination]:
     """Best effort and read-only: corrections keep working (without this extra) if it cannot be loaded."""
     try:
-        from app.technician.features import service_requests_enabled
+        from app.readiness import is_ready
 
-        if not service_requests_enabled() or not request_ids:
+        if not request_ids or not await is_ready("service_requests"):
             return {}
         from app.service_requests import service as service_requests  # late import: it imports this module
 
@@ -1479,7 +1483,7 @@ class PatientChatRequest(BaseModel):
     model_config = {"extra": "forbid"}
     message: str = Field(min_length=1, max_length=MAX_QUESTION_CHARS)
     state_token: str | None = Field(default=None, max_length=chat_state.MAX_TOKEN_CHARS)
-    # Optional chat-history fields (ignored unless HASF_CHAT_HISTORY_ENABLED=true).
+    # Optional chat-history fields: a turn is saved only when both are supplied and the history migration is applied.
     chat_id: UUID | None = None
     turn_id: UUID | None = None
     is_new_chat: bool = False
@@ -1857,8 +1861,9 @@ def _blocked_reason_code(blocked_by: str | None, detail: str | None) -> str:
     return "response_blocked_by_safety_check"
 
 
-# ---- Persistent chat history (migration 008). Everything below is inert unless
-# HASF_CHAT_HISTORY_ENABLED=true; deletion alone is always available to the owner. ----
+# ---- Persistent chat history (migration 008). Saving needs chat_id + turn_id and the history
+# functions in the database; listing and reading return "migration_required" if they are missing.
+# Deletion is always available to the owner. ----
 
 CHAT_HISTORY_UNAVAILABLE_DETAIL = "Chat history is temporarily unavailable."
 CHAT_REPLAY_INTENT = "replay"
@@ -2023,20 +2028,16 @@ async def chat_with_patient_assistant(
 ) -> Response:
     """Conversational reply. The Action Gateway decides; nothing is executed.
 
-    With HASF_CHAT_HISTORY_ENABLED=true and chat_id/turn_id supplied, safe turns are also saved.
+    With chat_id/turn_id supplied (and the history migration applied), safe turns are also saved.
     """
     if ASSISTANT_PERMISSION not in user.permissions:
         raise HTTPException(status_code=403, detail="You do not have permission to use the assistant.")
-    opted_in = payload.chat_id is not None or payload.turn_id is not None
-    if not chat_history.enabled():
-        return _chat_json(
-            _with_save(await _run_chat_turn(payload, user), payload, "disabled"), include_save=opted_in
-        )
     if payload.chat_id is None or payload.turn_id is None:
-        return _chat_json(
-            _with_save(await _run_chat_turn(payload, user), payload, "not_saved", "no_ids"),
-            include_save=True,
-        )
+        # A client that sends no ids is not asking to save: the response keeps its original shape.
+        return _chat_json(_with_save(await _run_chat_turn(payload, user), payload, "disabled"), include_save=False)
+    if not await _history_ready():
+        # The answer is still given; the turn is simply not saved ("disabled" = history unavailable).
+        return _chat_json(_with_save(await _run_chat_turn(payload, user), payload, "disabled"), include_save=True)
     return _chat_json(await _persisted_chat_turn(payload, user), include_save=True)
 
 
@@ -2091,9 +2092,20 @@ def _history_error(error: "chat_history.ChatHistoryRpcError") -> HTTPException:
     return HTTPException(status_code=503, detail=CHAT_HISTORY_UNAVAILABLE_DETAIL)
 
 
-def _require_history_enabled() -> None:
-    if not chat_history.enabled():
-        raise HTTPException(status_code=404, detail="Not found.")
+async def _history_ready() -> bool:
+    from app.readiness import is_ready
+    from app.technician.errors import TaskApiError
+
+    try:
+        return await is_ready("chat_history")
+    except TaskApiError:
+        return False
+
+
+async def _require_history_ready() -> None:
+    from app.readiness import require_ready
+
+    await require_ready("chat_history")
 
 
 def _rows(value: Any) -> list[Any]:
@@ -2106,7 +2118,7 @@ def _rows(value: Any) -> list[Any]:
 async def list_patient_chat_history(
     user: Annotated[CurrentUser, Depends(require_patient)],
 ) -> PatientChatListResponse:
-    _require_history_enabled()
+    await _require_history_ready()
     try:
         rows = await _chat_history_rpc("list_patient_chats", {"p_user_id": user.user_id})
         return PatientChatListResponse(chats=_rows(rows))  # type: ignore[arg-type]
@@ -2121,7 +2133,7 @@ async def get_patient_chat_history(
     chat_id: UUID,
     user: Annotated[CurrentUser, Depends(require_patient)],
 ) -> PatientChatMessagesResponse:
-    _require_history_enabled()
+    await _require_history_ready()
     try:
         rows = await _chat_history_rpc(
             "get_patient_chat_messages", {"p_user_id": user.user_id, "p_chat_id": str(chat_id)}
@@ -2348,6 +2360,10 @@ async def invite_admin_user(
     if not normalized_name:
         raise HTTPException(status_code=422, detail="Name must not be blank.")
 
+    is_patient = request.role == Role.PATIENT
+    if not is_patient and (request.age is not None or request.technician_user_id is not None):
+        raise HTTPException(status_code=422, detail="Age and technician assignment apply to Patient invitations only.")
+
     existing_rows = await _admin_table_rows(
         "users",
         select="user_id",
@@ -2361,6 +2377,19 @@ async def invite_admin_user(
             status_code=409,
             detail="An application account with that email already exists.",
         )
+
+    if is_patient:
+        # Fail BEFORE any Auth account exists when no eligible Technician can be assigned.
+        from app import admin_ops
+
+        eligible = await admin_ops.eligible_technicians(_user.user_id)
+        if request.technician_user_id is not None and request.technician_user_id not in {t.user_id for t in eligible}:
+            raise HTTPException(status_code=422, detail="That technician is not eligible for patient assignments.")
+        if not eligible:
+            raise HTTPException(
+                status_code=422,
+                detail="No eligible technician is available. Activate a Technician account with task permissions first.",
+            )
 
     role_label = request.role.value.title()
     invite_response = await _request_supabase(
@@ -2412,6 +2441,18 @@ async def invite_admin_user(
             "Auth invitation was created but the application user insert failed (HTTP %s).",
             insert_response.status_code,
         )
+        cleanup = await _request_supabase(
+            f"/auth/v1/admin/users/{auth_user_id}",
+            api_key=service_key,
+            bearer_token=service_key,
+            method="DELETE",
+        )
+        if cleanup.is_success:
+            raise HTTPException(
+                status_code=502,
+                detail="The application account could not be saved, so the invitation was cancelled. Nothing was created; try again.",
+            )
+        logger.error("Could not remove the orphaned Auth invitation (HTTP %s).", cleanup.status_code)
         raise HTTPException(
             status_code=502,
             detail="The Auth invitation was created, but the application account could not be saved. Contact an administrator to complete the account link before the invite is used.",
@@ -2427,6 +2468,20 @@ async def invite_admin_user(
             status_code=502,
             detail="The Auth invitation and account may exist, but the saved account could not be confirmed. Contact an administrator.",
         ) from error
+
+    onboarding: dict[str, Any] | None = None
+    if is_patient:
+        from app import admin_ops
+        from app.technician.errors import TaskApiError
+
+        try:
+            outcome = await admin_ops.onboard_patient(
+                _user.user_id, user_id, request.age, request.technician_user_id
+            )
+        except (TaskApiError, HTTPException):
+            logger.error("Onboarding of invited patient account %s did not complete; the admin can retry.", user_id)
+            outcome = admin_ops.pending_outcome()
+        onboarding = outcome.model_dump()
 
     audit_response = await _request_supabase(
         "/rest/v1/audit_logs",
@@ -2459,6 +2514,7 @@ async def invite_admin_user(
         email=normalized_email,
         role=request.role,
         invitation_sent=True,
+        onboarding=onboarding,
     )
 
 
@@ -2719,6 +2775,17 @@ from app.scheduling.physician_routes import router as physician_schedule_router 
 
 register_error_handlers(app)
 app.include_router(technician_router)
+from app.admin_ops import router as admin_ops_router  # noqa: E402
+
+app.include_router(admin_ops_router)
 app.include_router(service_requests_router)
 app.include_router(appointments_router)
 app.include_router(physician_schedule_router)
+
+# Physician module (separate from the modules above; its routes check database readiness).
+from app.physician.routes import patient_care_router, router as physician_router  # noqa: E402
+
+app.include_router(physician_router)
+
+# Patient read-only view of published Prescriptions & Follow-ups (same feature flag).
+app.include_router(patient_care_router)

@@ -104,11 +104,12 @@ export function validateCorrectionForm(form, declineReasons = []) {
   return { errors, valid: Object.keys(errors).length === 0 };
 }
 
-export function buildCorrectionPayload(form) {
+export function buildCorrectionPayload(form, reviewerId = null) {
   const note = form.internalNote.trim();
   const message = form.patientMessage.trim();
   return {
     action: form.action,
+    ...(form.action === "request_physician_authorization" && reviewerId ? { reviewer_id: Number(reviewerId) } : {}),
     ...(form.action === "decline" ? { reason_code: form.reasonCode } : {}),
     ...(note ? { internal_note: note } : {}),
     ...(message ? { patient_message: message } : {}),

@@ -1,22 +1,23 @@
-"""Makes the backend unit tests independent of the developer's real backend/.env.
+"""Common test setup.
 
-app.main loads backend/.env when it is imported, so feature flags that are switched on there (service requests,
-appointments, chat history) would otherwise leak into tests that assume a particular state. Every test starts with all
-of them OFF, exactly like a fresh checkout. A test that needs a flag ON (or an explicit OFF) sets it itself with
-``patch.dict(os.environ, {...})``, which is how both states are covered.
+Every module is always routed (subject to authentication, role and permission checks); the only gate is database
+readiness (app.readiness). By default the tests run against a database that publishes every required function, so
+the suites exercise the real behaviour. tests/test_readiness.py and the per-module tests cover the missing-migration case.
 """
 
 import pytest
 
-FEATURE_FLAGS = (
-    "HASF_SERVICE_REQUESTS_ENABLED",
-    "HASF_APPOINTMENTS_ENABLED",
-    "HASF_CHAT_HISTORY_ENABLED",
-)
+from app import readiness
+from tests.readiness_support import all_required_rpcs
 
 
 @pytest.fixture(autouse=True)
-def _feature_flags_start_off(monkeypatch):
-    for name in FEATURE_FLAGS:
-        monkeypatch.setenv(name, "")
+def _database_is_ready(monkeypatch):
+    readiness.reset()
+
+    async def published() -> set[str]:
+        return all_required_rpcs()
+
+    monkeypatch.setattr(readiness, "_published_rpcs", published)
     yield
+    readiness.reset()

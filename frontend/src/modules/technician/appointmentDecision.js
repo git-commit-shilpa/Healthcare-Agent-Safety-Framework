@@ -157,7 +157,10 @@ export function slotCheckView(check) {
 
 /** Statuses in which the availability check is meaningful. */
 export function shouldCheckSlot(task) {
-  return Boolean(task?.appointment) && ["In Review", "Awaiting Physician"].includes(task.status);
+  return (
+    Boolean(task?.appointment) &&
+    (task.status === "In Review" || (task.status === "Awaiting Physician" && task.approval_status === "approved"))
+  );
 }
 
 // ---- results and errors ----------------------------------------------------------------------

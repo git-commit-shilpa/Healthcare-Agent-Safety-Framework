@@ -7,9 +7,11 @@ Unassigned and unknown tasks are indistinguishable (404 "Task not found.").
 
 from typing import Any
 
+from fastapi import HTTPException
+
 from app.main import CurrentUser, _insert_chat_audit, _patient_service_rows
 from app.scheduling import service as scheduling
-from app.scheduling.features import appointments_enabled, require_appointments_enabled
+from app.readiness import require_ready
 from app.technician import correction as correction_flow
 from app.technician import gateway, service
 from app.technician.catalogue import (
@@ -25,11 +27,13 @@ from app.technician.schemas import (
     AppointmentInfo,
     ApprovalSummary,
     CompleteRequest,
+    NoShowRequest,
     CorrectionActionRequest,
     CorrectionActionResponse,
     DecisionRequest,
     DecisionResponse,
     PatientRef,
+    PhysicianResponse,
     SimpleStatusResponse,
     SlotCheck,
     TaskDetail,
@@ -94,16 +98,29 @@ def _approval_for(row: dict[str, Any], approvals: dict[int, str]) -> str:
     return state
 
 
+def workflow_status(status: str, approval_status: str) -> str:
+    """The stored status stays "Awaiting Physician" until the Technician finishes the request; the Physician's answer
+    is on the approval. Showing it from there reuses the approval state machine and cannot go stale."""
+    if status == "Awaiting Physician":
+        if approval_status == "approved":
+            return "Physician Approved"
+        if approval_status == "rejected":
+            return "Physician Rejected"
+    return status
+
+
 def _summary(row: dict[str, Any], names: dict[int, str], approvals: dict[int, str]) -> TaskSummary:
+    approval = _approval_for(row, approvals)
     return TaskSummary(
         task_id=row["task_id"],
         patient=PatientRef(patient_id=row["patient_id"], name=names.get(row.get("requested_by"))),
         category=row["category"],
         title=row["title"],
         status=row["status"],
+        workflow_status=workflow_status(row["status"], approval),
         latest_decision=row.get("latest_decision"),
         requires_physician_approval=row["requires_physician_approval"],
-        approval_status=_approval_for(row, approvals),
+        approval_status=approval,
         created_at=row.get("created_at"),
         updated_at=row.get("updated_at"),
     )
@@ -171,13 +188,7 @@ MIN_CONFIRMATION_CHARS = 10
 
 
 async def load_appointment(task_id: int) -> dict[str, Any] | None:
-    """Only call AFTER load_own_task has proven the task is the caller's.
-
-    Returns None while the appointments feature is OFF (the table may not exist yet), so tasks
-    in the appointment_scheduling category keep behaving exactly like any other task.
-    """
-    if not appointments_enabled():
-        return None
+    """Only call AFTER load_own_task has proven the task is the caller's."""
     rows = await _rows("appointments", {"select": _APPOINTMENT_COLUMNS, "task_id": f"eq.{int(task_id)}"})
     rows = [r for r in rows if r.get("task_id") == int(task_id)]
     return rows[0] if rows else None
@@ -213,6 +224,53 @@ def _appointment_info(
     )
 
 
+async def _signoff_time(appointment_id: Any) -> str | None:
+    """Read-only. None when not signed off or when the Physician module's table does not exist yet."""
+    if not isinstance(appointment_id, int) or isinstance(appointment_id, bool):
+        return None
+    try:
+        rows = await _rows(
+            "consultation_signoffs",
+            {"select": "appointment_id,signed_at", "appointment_id": f"eq.{appointment_id}", "limit": "1"},
+        )
+    except HTTPException:
+        return None
+    rows = [r for r in rows if r.get("appointment_id") == appointment_id]
+    return scheduling.utc_iso(rows[0]["signed_at"]) if rows and rows[0].get("signed_at") else None
+
+
+async def _physician_response(row: dict[str, Any]) -> PhysicianResponse | None:
+    """Read-only. None when there is no decided approval, or when the Physician module's table does not
+    exist yet (before its migration): the task detail must keep working either way."""
+    request_id = row.get("approval_request_id")
+    if request_id is None:
+        return None
+    try:
+        approvals = await _rows(
+            "approvals",
+            {"select": "approval_id,request_id,status,reviewed_at", "request_id": f"eq.{int(request_id)}", "limit": "2"},
+        )
+        decided = [a for a in approvals if a.get("request_id") == request_id and a.get("status") in ("Approved", "Rejected")]
+        if len(approvals) != 1 or not decided:
+            return None
+        approval = decided[0]
+        approval_id = approval.get("approval_id")
+        responses = (
+            await _rows(
+                "physician_referral_responses",
+                {"select": "approval_id,response_text", "approval_id": f"eq.{approval_id}", "limit": "1"},
+            )
+            if isinstance(approval_id, int) and not isinstance(approval_id, bool)
+            else []
+        )
+    except HTTPException:
+        return None  # table missing (module not migrated) or temporarily unavailable
+    clarification = responses[0].get("response_text") if responses and responses[0].get("approval_id") == approval_id else None
+    return PhysicianResponse(
+        decision=approval["status"], clarification=clarification, responded_at=approval.get("reviewed_at")
+    )
+
+
 async def get_task(user: CurrentUser, task_id: int) -> TaskDetail:
     row = await load_own_task(user, task_id)
     summary = (await _decorate([row]))[0]
@@ -225,6 +283,10 @@ async def get_task(user: CurrentUser, task_id: int) -> TaskDetail:
         apt = await load_appointment(task_id)  # None while the feature is off or for legacy tasks
         if apt is not None:
             appointment = _appointment_info(apt, await _physician_name(apt.get("physician_user_id")), events)
+            appointment.consultation_signed_off_at = await _signoff_time(apt.get("appointment_id"))
+            if summary.workflow_status != row["status"]:
+                appointment.workflow_status = summary.workflow_status
+                appointment.status_label = summary.workflow_status
     correction = await correction_flow.build_info(row) if correction_flow.is_correction(row) else None
     detail = TaskDetail(
         **summary.model_dump(),
@@ -232,6 +294,7 @@ async def get_task(user: CurrentUser, task_id: int) -> TaskDetail:
         patient_message=row.get("patient_message"),
         appointment=appointment,
         correction=correction,
+        physician_response=await _physician_response(row),
         events=[
             TaskEvent(
                 **{k: e.get(k) for k in (
@@ -263,16 +326,20 @@ async def dashboard(user: CurrentUser) -> TechnicianDashboard:
     patient_ids = await service._assigned_patient_ids(user)
     rows = await _own_task_rows(user, limit=500) if patient_ids else []
     counts: dict[str, int] = {}
-    for r in rows:
-        counts[r["status"]] = counts.get(r["status"], 0) + 1
+    decorated = await _decorate(rows) if rows else []
+    for r, s in zip(rows, decorated):
+        # A referral the Physician has answered is no longer "awaiting"; it is back with the Technician.
+        key = "Physician Responded" if s.workflow_status in ("Physician Approved", "Physician Rejected") else r["status"]
+        counts[key] = counts.get(key, 0) + 1
     recent = sorted(rows, key=lambda r: (r.get("updated_at") or "", r["task_id"]), reverse=True)[:5]
     return TechnicianDashboard(
         assigned_patients=len(patient_ids),
         open_tasks=sum(n for s, n in counts.items() if s not in ("Completed", "Declined", "Cancelled")),
-        pending_review=counts.get("Submitted", 0) + counts.get("In Review", 0),
+        pending_review=counts.get("Submitted", 0) + counts.get("In Review", 0) + counts.get("Physician Responded", 0),
         in_progress=counts.get("In Progress", 0),
         on_hold=counts.get("On Hold", 0),
         awaiting_physician=counts.get("Awaiting Physician", 0),
+        physician_responded=counts.get("Physician Responded", 0),
         completed=counts.get("Completed", 0),
         recent_tasks=await _decorate(recent),
     )
@@ -360,7 +427,7 @@ _SLOT_MESSAGES = {
 
 
 async def check_appointment_slot(user: CurrentUser, task_id: int) -> SlotCheck:
-    require_appointments_enabled()
+    await require_ready("appointments")
     row = await load_own_task(user, task_id)
     if row["category"] != APPOINTMENT_CATEGORY:
         raise TaskApiError(404, TASK_NOT_FOUND, "not_found")
@@ -433,6 +500,8 @@ async def decide(user: CurrentUser, task_id: int, body: DecisionRequest) -> Deci
                     "p_patient_message": patient_message,
                     "p_guardrail_decision": verdict.decision,
                     "p_guardrail_reason": verdict.reason,
+                    # Sent only when chosen, so a database without the reviewer-selection upgrade keeps working.
+                    **({"p_reviewer_id": int(body.reviewer_id)} if body.reviewer_id is not None else {}),
                 },
             ),
             "task_id", "status", "outcome",
@@ -456,6 +525,20 @@ async def decide(user: CurrentUser, task_id: int, body: DecisionRequest) -> Deci
         latest_decision=result.get("latest_decision"),
         approval_status=raw_approval.lower() if isinstance(raw_approval, str) else None,
     )
+
+
+async def record_no_show(user: CurrentUser, task_id: int, body: NoShowRequest) -> SimpleStatusResponse:
+    """The patient did not attend. The database requires an ended, un-signed-off Confirmed appointment, the assigned Technician
+    and the reason; the Physician's sign-off and the patient's assignments are untouched."""
+    await load_own_task(user, task_id)  # 404 unless mine and still assigned
+    result = _require(
+        await call_rpc(
+            "technician_record_no_show",
+            {"p_task_id": int(task_id), "p_actor_user_id": int(user.user_id), "p_reason": body.reason},
+        ),
+        "task_id", "status",
+    )
+    return SimpleStatusResponse(task_id=result["task_id"], status=result["status"])
 
 
 async def complete(user: CurrentUser, task_id: int, body: CompleteRequest) -> SimpleStatusResponse:

@@ -1,3 +1,5 @@
+import { BACKEND_UNREACHABLE } from "../../shared/connectionErrors.js";
+
 const apiBaseUrl = import.meta.env?.VITE_API_BASE_URL || "/api";
 
 export const PATIENT_GET_TIMEOUT_MS = 20_000;
@@ -60,7 +62,7 @@ export async function patientRequest(
     if (controller.signal.aborted) {
       throw new PatientApiError("The server took too long to respond.", { kind: "timeout" });
     }
-    throw new PatientApiError("The server could not be reached.", { kind: "network" });
+    throw new PatientApiError(BACKEND_UNREACHABLE, { kind: "network" });
   } finally {
     clearTimeout(timer);
   }
@@ -81,7 +83,7 @@ export async function patientRequest(
   // server is not running; FastAPI errors always include a JSON body.
   if (empty && response.status === 500) {
     throw new PatientApiError(
-      "The HASF backend is not reachable. Make sure the API server is running, then try again.",
+      BACKEND_UNREACHABLE,
       { kind: "unreachable", status: 500 },
     );
   }

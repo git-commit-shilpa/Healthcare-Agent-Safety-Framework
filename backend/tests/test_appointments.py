@@ -7,6 +7,7 @@ from datetime import datetime, timedelta, timezone
 from unittest.mock import patch
 from app.main import CurrentUser, Role, app, get_current_user
 from tests.fake_supabase import FakeSupabase
+from tests.readiness_support import migrations_missing
 from tests.test_technician import PERMS as TECH_PERMS, make_db as make_tech_db, task as make_tech_task
 
 
@@ -75,12 +76,7 @@ def make_db():
 
 
 class Base(unittest.IsolatedAsyncioTestCase):
-    async def asyncSetUp(self):
-        self._env = patch.dict(os.environ, {"HASF_SERVICE_REQUESTS_ENABLED": "true", "HASF_APPOINTMENTS_ENABLED": "true"})
-        self._env.start()
-
     async def asyncTearDown(self):
-        self._env.stop()
         app.dependency_overrides.pop(get_current_user, None)
 
     def user(self, role=Role.PATIENT, perms=PERMS, user_id=2):
@@ -96,13 +92,19 @@ class Base(unittest.IsolatedAsyncioTestCase):
 
 
 class AccessTests(Base):
-    async def test_feature_flag_is_fail_closed(self):
+    async def test_missing_migration_is_fail_closed_with_a_clear_error(self):
         self.user()
-        for env in ({"HASF_APPOINTMENTS_ENABLED": ""}, {"HASF_SERVICE_REQUESTS_ENABLED": ""}):
-            with patch.dict(os.environ, env):
+        for module in ("appointments", "service_requests"):
+            with migrations_missing(module):
                 r, db = await self.call("GET", f"{BASE}/physicians")
-                self.assertEqual((r.status_code, r.json()["code"]), (503, "feature_disabled"))
+                self.assertEqual((r.status_code, r.json()["code"]), (503, "migration_required"), module)
+                self.assertNotIn("submit_appointment_request", r.text)  # internals are never returned
                 self.assertEqual(db.calls, [])
+
+    async def test_available_by_default_for_a_permitted_patient(self):
+        self.user()
+        r, _ = await self.call("GET", f"{BASE}/physicians")
+        self.assertEqual(r.status_code, 200)
 
     async def test_non_patients_are_refused_before_any_data_is_touched(self):
         for role in (Role.TECHNICIAN, Role.PHYSICIAN, Role.ADMIN):
@@ -337,6 +339,16 @@ class CancelAndRespondTests(Base):
         self.assertEqual(r.status_code, 422)
 
 
+class PhysicianAnswerIsInternalTests(unittest.TestCase):
+    def test_the_patient_timeline_never_shows_the_physicians_answer_or_note(self):
+        from app.scheduling.service import _timeline_entry
+        for event_type in ("physician_approved", "physician_rejected"):
+            event = {"event_id": 1, "event_type": event_type, "decision": None, "hold_reason": None,
+                     "patient_message": None, "requester_note": None, "created_at": "2026-02-01T00:00:00Z",
+                     "internal_note": "PHYSICIAN INTERNAL"}
+            self.assertIsNone(_timeline_entry(event))
+
+
 class FormattingTests(unittest.TestCase):
     def test_local_label_uses_the_doctors_timezone_and_handles_dst(self):
         from app.scheduling.service import local_label
@@ -409,12 +421,7 @@ def make_physician_db():
 
 
 class PhysicianBase(unittest.IsolatedAsyncioTestCase):
-    async def asyncSetUp(self):
-        self._env = patch.dict(os.environ, {"HASF_SERVICE_REQUESTS_ENABLED": "true", "HASF_APPOINTMENTS_ENABLED": "true"})
-        self._env.start()
-
     async def asyncTearDown(self):
-        self._env.stop()
         app.dependency_overrides.pop(get_current_user, None)
 
     def user(self, role=Role.PHYSICIAN, perms=PHYSICIAN_PERMS, user_id=4):
@@ -611,12 +618,7 @@ def appt_db(task_status="In Review", **task_extra):
 
 
 class TechnicianBase(unittest.IsolatedAsyncioTestCase):
-    async def asyncSetUp(self):
-        self._env = patch.dict(os.environ, {"HASF_SERVICE_REQUESTS_ENABLED": "true", "HASF_APPOINTMENTS_ENABLED": "true"})
-        self._env.start()
-
     async def asyncTearDown(self):
-        self._env.stop()
         app.dependency_overrides.pop(get_current_user, None)
 
     def user(self, role=Role.TECHNICIAN, perms=TECH_PERMS, user_id=6):
@@ -644,6 +646,19 @@ class DetailTests(TechnicianBase):
         # Internal notes remain visible to the assigned Technician only, in the existing events list.
         self.assertIn("INTERNAL ONLY", r.text)
 
+    async def test_appointment_detail_shows_the_physician_signoff_read_only_or_none(self):
+        self.user()
+        r, _ = await self.call("GET", f"{URL}/{APPT_TASK}")
+        self.assertIsNone(r.json()["appointment"]["consultation_signed_off_at"])
+        db = appt_db()
+        apt_id = next(a["appointment_id"] for a in db.tables["appointments"] if a["task_id"] == APPT_TASK)
+        db.tables["consultation_signoffs"] = [
+            {"appointment_id": apt_id, "physician_user_id": 4, "signed_at": "2030-06-03T15:00:00+00:00"}]
+        r, db = await self.call("GET", f"{URL}/{APPT_TASK}", db=db)
+        self.assertEqual(r.status_code, 200, r.text)
+        self.assertEqual(r.json()["appointment"]["consultation_signed_off_at"], "2030-06-03T15:00:00Z")
+        self.assertEqual([c for c in db.calls if c[0] != "GET" and not c[1].endswith("/audit_logs")], [])
+
     async def test_ordinary_tasks_have_no_appointment_block(self):
         self.user()
         r, db = await self.call("GET", f"{URL}/1")
@@ -656,26 +671,18 @@ class DetailTests(TechnicianBase):
         self.assertEqual(r.status_code, 404)
 
 
-class FeatureOffAndLegacyTests(TechnicianBase):
-    """After migration 013 is applied but BEFORE the feature is switched on, nothing may change."""
+class AlwaysAvailableAndLegacyTests(TechnicianBase):
+    """Appointments are a standard workflow; only tasks created before migration 013 keep the generic rules."""
 
-    async def test_feature_off_appointment_tasks_behave_like_any_other_task(self):
+    async def test_appointment_tasks_always_load_their_appointment_and_use_the_appointment_rules(self):
         self.user()
-        with patch.dict(os.environ, {"HASF_APPOINTMENTS_ENABLED": ""}):
-            r, db = await self.call("GET", f"{URL}/{APPT_TASK}")
-            self.assertEqual(r.status_code, 200)
-            self.assertIsNone(r.json()["appointment"])
-            self.assertNotIn("appointments", db.read_tables())          # table is not even queried
-            # The generic rules apply: a short rejection message is accepted, no template is invented.
-            r, db = await self.call("POST", f"{URL}/{APPT_TASK}/decision",
-                                    {"decision": "BLOCK", "internal_note": "n", "patient_message": "No."})
-            self.assertEqual(r.status_code, 200)
-            self.assertNotIn("appointments", db.read_tables())
-            self.assertNotIn("appointment", r.json()["explanation"].lower())
-            r, db = await self.call("POST", f"{URL}/{APPT_TASK}/decision", {"decision": "ALLOW"})
-            self.assertEqual(r.status_code, 200)
-            self.assertEqual(db.rpc_calls[-1][1]["p_patient_message"],
-                             "Your request has been accepted and is being handled by your care team.")
+        r, db = await self.call("GET", f"{URL}/{APPT_TASK}")
+        self.assertEqual(r.status_code, 200)
+        self.assertIsNotNone(r.json()["appointment"])
+        self.assertIn("appointments", db.read_tables())
+        r, db = await self.call("POST", f"{URL}/{APPT_TASK}/decision",
+                                {"decision": "BLOCK", "internal_note": "n", "patient_message": "No."})
+        self.assertEqual(r.status_code, 422)  # a rejection must explain itself (at least 20 characters)
 
     async def test_legacy_appointment_task_without_an_appointments_row_keeps_generic_rules(self):
         self.user()

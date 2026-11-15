@@ -69,6 +69,30 @@ _BY_REASON: dict[str, tuple[int, str]] = {
         409, "The assigned Physician cannot receive approval requests yet (no linked account). Ask an administrator."),
     "cannot_decline_after_authorization": (409, "This correction is already with the Physician, so it cannot be declined."),
     "follow_up_required": (409, "Ask the patient for the missing information before declining for that reason."),
+    # Reviewer selection (hardening 4)
+    "reviewer_required": (409, "Choose which Physician should review this request."),
+    "reviewer_invalid": (422, "That Physician cannot review this request."),
+    # Consultation completion and No-show (hardening 3)
+    "signoff_required": (409, "The Physician must sign off the consultation before the appointment can be completed."),
+    "signed_off": (409, "The consultation was already signed off, so it cannot be a no-show."),
+    "not_ended": (409, "The appointment has not ended yet."),
+    "not_an_appointment": (409, "This is not an appointment."),
+    # Patient-Physician assignments
+    "reason_required": (422, "Please give a reason of at least 10 characters."),
+    "already_assigned": (409, "That doctor is already assigned to this patient."),
+    "not_assigned": (404, "That doctor is not assigned to this patient."),
+    "same_physician": (422, "Choose a different doctor."),
+    "active_appointments": (409, "This doctor has upcoming confirmed appointments with the patient. Cancel them first."),
+    "pending_approvals": (409, "This doctor has a pending approval for the patient. Wait for the decision first."),
+    # Admin permission management and patient onboarding
+    "not_admin": (403, "You do not have permission to perform this action."),
+    "unknown_permission": (404, "That permission does not exist."),
+    "stale_permission": (409, "That permission was changed by someone else. Reload and try again."),
+    "no_change": (409, "The permission already has that value."),
+    "grant_not_allowed": (403, "That role is not allowed to hold this permission."),
+    "lockout_protected": (409, "This permission cannot be revoked because it would lock Admins out."),
+    "permission_write_denied": (403, "You do not have permission to perform this action."),
+    "technician_ineligible": (422, "That technician is not eligible for patient assignments."),
     "approval_requires_technician_escalation": (409, "A Physician approval can only be requested by the assigned Technician."),
 }
 _BY_CODE: dict[str, tuple[int, str, str]] = {

@@ -1,7 +1,6 @@
 import { useId, useRef, useState } from "react";
 import { useOutletContext } from "react-router-dom";
 
-import { readFeatureFlags } from "../../app/features.js";
 
 import { describeError } from "../../shared/taskApi.js";
 import { useRemote } from "../../shared/useRemote.js";
@@ -267,9 +266,9 @@ function RequestCard({ request, token, onChanged }) {
   );
 }
 
-/** Appointment requests live on the Appointments page when that feature is on. */
-export function withoutAppointments(items, appointmentsOn) {
-  return appointmentsOn ? items.filter((item) => item.category !== "appointment_scheduling") : items;
+/** Appointment requests live on the Appointments page, never in the generic request list. */
+export function withoutAppointments(items) {
+  return items.filter((item) => item.category !== "appointment_scheduling");
 }
 
 export default function PatientServiceRequestsPage({ embedded = false }) {
@@ -279,7 +278,7 @@ export default function PatientServiceRequestsPage({ embedded = false }) {
   const requests = useRemote(() => listRequests(token), [token]);
   const unavailable = categories.status === "unavailable" || requests.status === "unavailable";
   const items = requests.status === "ready"
-    ? sortRequests(withoutAppointments(requests.data, readFeatureFlags().appointments))
+    ? sortRequests(withoutAppointments(requests.data))
     : [];
   const replies = needsReplyCount(items);
 

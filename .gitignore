@@ -21,3 +21,7 @@ venv/
 !.vscode/extensions.json
 .DS_Store
 Thumbs.db
+
+# Launcher runtime files (never commit)
+.hasf/
+logs/

@@ -6,6 +6,7 @@ import unittest
 from unittest.mock import patch
 from app.main import CurrentUser, Role, app, get_current_user
 from tests.fake_supabase import FakeSupabase
+from tests.readiness_support import migrations_missing
 
 
 PERMS = ["submit_service_request", "view_own_service_requests"]
@@ -34,12 +35,7 @@ def make_db():
 
 
 class Base(unittest.IsolatedAsyncioTestCase):
-    async def asyncSetUp(self):
-        self._env = patch.dict(os.environ, {"HASF_SERVICE_REQUESTS_ENABLED": "true", "HASF_APPOINTMENTS_ENABLED": "false"})
-        self._env.start()
-
     async def asyncTearDown(self):
-        self._env.stop()
         app.dependency_overrides.pop(get_current_user, None)
 
     def user(self, role=Role.PATIENT, perms=PERMS, user_id=2):
@@ -156,24 +152,15 @@ class AppointmentCategoryTests(Base):
     URL = "/api/patient/service-requests"
     BODY = {"category": "appointment_scheduling", "title": "Please book me"}
 
-    async def test_feature_off_the_generic_appointment_request_works_exactly_as_before(self):
+    async def test_the_generic_endpoint_points_to_the_appointments_page_and_never_duplicates_a_submission(self):
         self.user()
         r, db = await self.call("POST", self.URL, self.BODY)
-        self.assertEqual(r.status_code, 201)
-        self.assertEqual(db.rpc_calls[0][1]["p_category"], "appointment_scheduling")
+        self.assertEqual((r.status_code, r.json()["code"]), (422, "use_appointments"))
+        self.assertEqual(db.rpc_calls, [])
         r, _ = await self.call("GET", f"{self.URL}/categories")
-        self.assertIn("appointment_scheduling", [c["value"] for c in r.json()])
-
-    async def test_feature_on_the_generic_endpoint_points_to_the_appointments_page(self):
-        self.user()
-        with patch.dict(os.environ, {"HASF_APPOINTMENTS_ENABLED": "true"}):
-            r, db = await self.call("POST", self.URL, self.BODY)
-            self.assertEqual((r.status_code, r.json()["code"]), (422, "use_appointments"))
-            self.assertEqual(db.rpc_calls, [])
-            r, _ = await self.call("GET", f"{self.URL}/categories")
-            values = [c["value"] for c in r.json()]
-            self.assertEqual(len(values), 8)
-            self.assertNotIn("appointment_scheduling", values)
+        values = [c["value"] for c in r.json()]
+        self.assertEqual(len(values), 8)
+        self.assertNotIn("appointment_scheduling", values)
 
 
 class CancelAndInfoTests(Base):
@@ -229,13 +216,12 @@ class AccessTests(Base):
         r, db = await self.call("GET", "/api/patient/service-requests")
         self.assertEqual((r.status_code, db.calls), (403, []))
 
-    async def test_feature_flag_off_returns_503_without_touching_the_database(self):
+    async def test_missing_migration_returns_503_without_touching_the_database(self):
         self.user()
-        for value in ("false", "", "True"):
-            with patch.dict(os.environ, {"HASF_SERVICE_REQUESTS_ENABLED": value}):
-                for method, path, body in self.CALLS:
-                    r, db = await self.call(method, path, body)
-                    self.assertEqual((r.status_code, r.json()["code"], db.calls, db.rpc_calls), (503, "feature_disabled", [], []))
+        with migrations_missing("service_requests"):
+            for method, path, body in self.CALLS:
+                r, db = await self.call(method, path, body)
+                self.assertEqual((r.status_code, r.json()["code"], db.calls, db.rpc_calls), (503, "migration_required", [], []))
 
 
 if __name__ == "__main__":

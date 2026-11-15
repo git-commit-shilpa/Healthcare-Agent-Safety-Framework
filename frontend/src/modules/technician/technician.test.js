@@ -48,9 +48,9 @@ test("available decisions mirror the backend state machine", () => {
   assert.deepEqual(availableDecisions({ status: "On Hold" }), ["BLOCK"]);
   assert.deepEqual(availableDecisions({ status: "In Progress" }), []);
   assert.deepEqual(availableDecisions({ status: "Completed" }), []);
-  assert.deepEqual(availableDecisions({ status: "Awaiting Physician", approval_status: "pending" }), ["ALLOW"]);
+  assert.deepEqual(availableDecisions({ status: "Awaiting Physician", approval_status: "pending" }), []);
   assert.deepEqual(availableDecisions({ status: "Awaiting Physician", approval_status: "approved" }), ["ALLOW", "BLOCK"]);
-  assert.deepEqual(availableDecisions({ status: "Awaiting Physician", approval_status: "rejected" }), ["ALLOW", "BLOCK"]);
+  assert.deepEqual(availableDecisions({ status: "Awaiting Physician", approval_status: "rejected" }), ["BLOCK"]);
 });
 
 test("review, complete and physician-need helpers", () => {
@@ -123,9 +123,68 @@ test("scopeTasks keeps appointment requests out of Tasks and out of the way of e
     { task_id: 2, category: "general_inquiry" },
     { task_id: 3, category: "medication_request" },
   ];
-  assert.deepEqual(scopeTasks(items, "tasks", true).map((t) => t.task_id), [2, 3]);
-  assert.deepEqual(scopeTasks(items, "scheduling", true).map((t) => t.task_id), [1]);
-  // Appointments off: Tasks shows everything (unchanged behaviour) and there is nothing to schedule.
-  assert.deepEqual(scopeTasks(items, "tasks", false).map((t) => t.task_id), [1, 2, 3]);
-  assert.deepEqual(scopeTasks(items, "scheduling", false), []);
+  assert.deepEqual(scopeTasks(items, "tasks").map((t) => t.task_id), [2, 3]);
+  assert.deepEqual(scopeTasks(items, "scheduling").map((t) => t.task_id), [1]);
+});
+
+// ---- consultation completion and no-show (the database enforces the same rules) -----------------------------------
+import { canComplete as completeAllowed, canRecordNoShow, completionHint } from "./technician.js";
+
+const ended = new Date("2030-01-01T12:00:00Z");
+const appt = (over = {}) => ({ status: "In Progress", appointment: { ends_at: "2030-01-01T10:00:00Z", consultation_signed_off_at: null, ...over } });
+
+test("an appointment can be completed only after the Physician's sign-off; other requests complete as before", () => {
+  assert.equal(completeAllowed({ status: "In Progress" }), true);
+  assert.equal(completeAllowed(appt()), false);
+  assert.equal(completeAllowed(appt({ consultation_signed_off_at: "2030-01-01T11:00:00Z" })), true);
+  assert.equal(completeAllowed({ ...appt({ consultation_signed_off_at: "x" }), status: "Completed" }), false);
+});
+
+test("no-show is offered only for an ended, un-signed-off, in-progress appointment", () => {
+  assert.equal(canRecordNoShow(appt(), ended), true);
+  assert.equal(canRecordNoShow(appt({ ends_at: "2030-01-02T10:00:00Z" }), ended), false); // not ended yet
+  assert.equal(canRecordNoShow(appt({ consultation_signed_off_at: "x" }), ended), false);  // signed off
+  assert.equal(canRecordNoShow({ status: "In Progress" }, ended), false);                   // not an appointment
+  assert.equal(canRecordNoShow({ ...appt(), status: "Completed" }, ended), false);
+});
+
+test("the hint explains why completion is unavailable and points to no-show only when it is possible", () => {
+  assert.match(completionHint(appt(), ended), /record a no-show/);
+  assert.doesNotMatch(completionHint(appt({ ends_at: "2030-01-02T10:00:00Z" }), ended), /no-show/);
+  assert.equal(completionHint(appt({ consultation_signed_off_at: "x" }), ended), null);
+  assert.equal(completionHint({ status: "In Progress" }, ended), null);
+});
+
+// ---- reviewer selection ------------------------------------------------------------------------------------------
+import { reviewerNeedsChoice, reviewerProblem } from "./technician.js";
+import { buildCorrectionPayload } from "./correctionCoordination.js";
+
+const two = { reviewers: [{ user_id: 4, name: "Dr Four" }, { user_id: 5, name: "Dr Five" }], appointment_fixed: false };
+const one = { reviewers: [{ user_id: 4, name: "Dr Four" }], appointment_fixed: false };
+
+test("a reviewer is chosen explicitly only when several are eligible; exactly one is automatic", () => {
+  assert.equal(reviewerNeedsChoice(two), true);
+  assert.equal(reviewerNeedsChoice(one), false);
+  assert.equal(reviewerNeedsChoice({ ...two, appointment_fixed: true }), false); // the appointment's own Physician
+  assert.equal(reviewerNeedsChoice(null), false);
+});
+
+test("submission is blocked until the situation is resolved, and never picks a reviewer for the Technician", () => {
+  assert.match(reviewerProblem(null, ""), /Checking/);
+  assert.match(reviewerProblem({ reviewers: [] }, ""), /No eligible Physician/);
+  assert.match(reviewerProblem(two, ""), /Choose which Physician/);
+  assert.match(reviewerProblem(two, "99"), /from the list/);
+  assert.equal(reviewerProblem(two, "5"), "");
+  assert.equal(reviewerProblem(one, ""), "");
+});
+
+test("the chosen reviewer is sent only with a physician referral or an authorization request", () => {
+  const hold = { decision: "HOLD", holdReason: "physician_approval", internalNote: "n", patientMessage: "m" };
+  assert.equal(buildDecisionPayload(hold, "5").reviewer_id, 5);
+  assert.equal("reviewer_id" in buildDecisionPayload(hold), false);
+  assert.equal("reviewer_id" in buildDecisionPayload({ ...hold, holdReason: "needs_information" }, "5"), false);
+  assert.equal("reviewer_id" in buildDecisionPayload({ ...hold, decision: "BLOCK", holdReason: "" }, "5"), false);
+  const auth = { action: "request_physician_authorization", internalNote: "n", patientMessage: "" };
+  assert.equal(buildCorrectionPayload(auth, "5").reviewer_id, 5);
+  assert.equal("reviewer_id" in buildCorrectionPayload({ ...auth, action: "close" }, "5"), false);
 });

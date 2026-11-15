@@ -159,3 +159,8 @@ test("booking failures become patient-friendly guidance", () => {
   assert.equal(describeReplyFailure({ code: "emergency_detected", message: "Call now." }).urgent, true);
   assert.equal(describeReplyFailure({ message: "Nope" }).urgent, false);
 });
+
+test("a missed appointment has its own patient-facing label and is grouped with closed requests", () => {
+  assert.equal(appointmentStatus("No-show").label, "Missed appointment");
+  assert.equal(appointmentStatus("No-show").tone, "inactive");
+});

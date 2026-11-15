@@ -95,6 +95,6 @@ test("labels exist for the new category, the not-yet-requested approval and the 
 
 test("corrections stay in Tasks and out of Scheduling Requests", () => {
   const items = [{ task_id: 1, category: "appointment_scheduling" }, { task_id: 2, category: "record_correction" }];
-  assert.deepEqual(scopeTasks(items, "tasks", true).map((t) => t.task_id), [2]);
-  assert.deepEqual(scopeTasks(items, "scheduling", true).map((t) => t.task_id), [1]);
+  assert.deepEqual(scopeTasks(items, "tasks").map((t) => t.task_id), [2]);
+  assert.deepEqual(scopeTasks(items, "scheduling").map((t) => t.task_id), [1]);
 });

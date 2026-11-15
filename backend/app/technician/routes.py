@@ -3,8 +3,9 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, Query
 
 from app.main import CurrentUser
-from app.technician import service, tasks
+from app.technician import assignments, reviewers, service, tasks
 from app.technician.permissions import (
+    MANAGE_PATIENT_ASSIGNMENTS,
     TECHNICIAN_ACTIONS,
     UPDATE_TASK_STATUS,
     VIEW_ASSIGNED_PATIENT,
@@ -15,12 +16,19 @@ from app.technician.permissions import (
 )
 from app.technician.schemas import (
     ApprovalSummary,
+    AssignmentChangeRequest,
+    AssignmentHistoryEntry,
+    AssignmentOverview,
+    AssignmentResult,
+    ReassignRequest,
     AssignedPatient,
     CompleteRequest,
+    NoShowRequest,
     CorrectionActionRequest,
     CorrectionActionResponse,
     DecisionRequest,
     DecisionResponse,
+    EligibleReviewers,
     SimpleStatusResponse,
     SlotCheck,
     TaskDetail,
@@ -32,6 +40,9 @@ from app.technician.schemas import (
 router = APIRouter(prefix="/api/technician", tags=["technician"])
 
 CanViewTasks = Annotated[CurrentUser, Depends(require_task_permission(VIEW_ASSIGNED_TASK))]
+CanManageAssignments = Annotated[
+    CurrentUser, Depends(require_technician_permission(MANAGE_PATIENT_ASSIGNMENTS))
+]
 CanUpdateTasks = Annotated[CurrentUser, Depends(require_task_permission(UPDATE_TASK_STATUS))]
 
 
@@ -66,7 +77,7 @@ async def get_my_patient(
     return await service.get_assigned_patient(user, patient_id)
 
 
-# ---- Tasks (feature-gated: HASF_SERVICE_REQUESTS_ENABLED) ------------------------------------
+# ---- Tasks (database readiness is checked in the permission dependency) --------------------
 
 
 @router.get("/dashboard", response_model=TechnicianDashboard)
@@ -87,6 +98,11 @@ async def list_my_tasks(
 @router.get("/tasks/{task_id}", response_model=TaskDetail)
 async def get_my_task(task_id: int, user: CanViewTasks) -> TaskDetail:
     return await tasks.get_task(user, task_id)
+
+
+@router.get("/tasks/{task_id}/eligible-reviewers", response_model=EligibleReviewers)
+async def get_eligible_reviewers(task_id: int, user: CanViewTasks) -> EligibleReviewers:
+    return await reviewers.eligible_reviewers(user, task_id)
 
 
 @router.get("/tasks/{task_id}/appointment-check", response_model=SlotCheck)
@@ -118,8 +134,39 @@ async def coordinate_correction_task(
     return await tasks.coordinate_correction(user, task_id, body)
 
 
+@router.post("/tasks/{task_id}/no-show", response_model=SimpleStatusResponse)
+async def record_task_no_show(task_id: int, body: NoShowRequest, user: CanUpdateTasks) -> SimpleStatusResponse:
+    """Separate from completing: the patient did not attend an appointment that has ended without a Physician sign-off."""
+    return await tasks.record_no_show(user, task_id, body)
+
+
 @router.post("/tasks/{task_id}/complete", response_model=SimpleStatusResponse)
 async def complete_task(
     task_id: int, user: CanUpdateTasks, body: CompleteRequest | None = None
 ) -> SimpleStatusResponse:
     return await tasks.complete(user, task_id, body or CompleteRequest())
+
+
+@router.get("/patient-assignments", response_model=AssignmentOverview)
+async def get_patient_assignments(user: CanManageAssignments) -> AssignmentOverview:
+    return await assignments.overview(user)
+
+
+@router.get("/patient-assignments/{patient_id}/history", response_model=list[AssignmentHistoryEntry])
+async def get_patient_assignment_history(patient_id: int, user: CanManageAssignments) -> list[AssignmentHistoryEntry]:
+    return await assignments.history(user, patient_id)
+
+
+@router.post("/patient-assignments/assign", response_model=AssignmentResult)
+async def assign_physician(body: AssignmentChangeRequest, user: CanManageAssignments) -> AssignmentResult:
+    return await assignments.assign(user, body)
+
+
+@router.post("/patient-assignments/reassign", response_model=AssignmentResult)
+async def reassign_physician(body: ReassignRequest, user: CanManageAssignments) -> AssignmentResult:
+    return await assignments.reassign(user, body)
+
+
+@router.post("/patient-assignments/revoke", response_model=AssignmentResult)
+async def revoke_physician(body: AssignmentChangeRequest, user: CanManageAssignments) -> AssignmentResult:
+    return await assignments.revoke(user, body)

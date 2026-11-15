@@ -184,6 +184,7 @@ async def coordinate(user: CurrentUser, row: dict[str, Any], body: CorrectionAct
                 "p_action": _db_action(body),
                 "p_internal_note": body.internal_note,
                 "p_patient_message": body.patient_message,
+                **({"p_reviewer_id": int(body.reviewer_id)} if body.reviewer_id is not None else {}),
             },
         )
     except TaskApiError as error:

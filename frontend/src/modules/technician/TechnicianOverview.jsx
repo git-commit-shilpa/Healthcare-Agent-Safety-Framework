@@ -12,7 +12,7 @@ import {
   StatCard,
 } from "../../shared/workspaceUi.jsx";
 import { getDashboard, listPatients } from "./technicianApi.js";
-import { categoryLabel, formatDateTime, statusMeta } from "./technician.js";
+import { categoryLabel, effectiveStatus, formatDateTime, statusMeta } from "./technician.js";
 
 function value(remote, pick) {
   if (remote.status === "ready") return pick(remote.data);
@@ -30,7 +30,7 @@ export default function TechnicianOverviewPage() {
     dashboard.status === "loading"
       ? "Loading…"
       : dashboard.status === "unavailable"
-        ? "Not enabled yet"
+        ? "Not ready yet"
         : dashboard.status === "error"
           ? "Could not load"
           : null;
@@ -89,7 +89,7 @@ export default function TechnicianOverviewPage() {
               </thead>
               <tbody>
                 {dashboard.data.recent_tasks.map((task) => {
-                  const status = statusMeta(task.status);
+                  const status = statusMeta(effectiveStatus(task));
                   return (
                     <tr key={task.task_id}>
                       <td>{task.patient.name ?? `Patient ${task.patient.patient_id}`}</td>

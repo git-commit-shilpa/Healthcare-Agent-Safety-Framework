@@ -25,6 +25,8 @@ export const STATUS_META = {
   "In Review": { label: "In review", tone: "pending" },
   "On Hold": { label: "On hold", tone: "neutral" },
   "Awaiting Physician": { label: "Awaiting physician", tone: "escalate" },
+  "Physician Approved": { label: "Physician approved", tone: "approved" },
+  "Physician Rejected": { label: "Physician rejected", tone: "rejected" },
   "In Progress": { label: "In progress", tone: "allow" },
   Completed: { label: "Completed", tone: "approved" },
   Declined: { label: "Declined", tone: "block" },
@@ -41,7 +43,8 @@ export const APPROVAL_META = {
 };
 
 export const TASK_GROUPS = [
-  { id: "needs_review", label: "Needs review", statuses: ["Submitted", "In Review"] },
+  // A decided Physician referral is back with the Technician to finish.
+  { id: "needs_review", label: "Needs review", statuses: ["Submitted", "In Review", "Physician Approved", "Physician Rejected"] },
   { id: "in_progress", label: "In progress", statuses: ["In Progress"] },
   { id: "waiting", label: "On hold / awaiting", statuses: ["On Hold", "Awaiting Physician"] },
   { id: "closed", label: "Closed", statuses: ["Completed", "Declined", "Cancelled"] },
@@ -58,11 +61,33 @@ export function categoryLabel(category) {
 
 export function filterTasks(items, groupId) {
   const group = TASK_GROUPS.find((g) => g.id === groupId) ?? TASK_GROUPS[0];
-  return group.statuses === null ? items : items.filter((t) => group.statuses.includes(t.status));
+  return group.statuses === null ? items : items.filter((t) => group.statuses.includes(effectiveStatus(t)));
 }
 
 export function groupCounts(items) {
   return Object.fromEntries(TASK_GROUPS.map((g) => [g.id, filterTasks(items, g.id).length]));
+}
+
+/**
+ * The workflow status shown to the Technician. The database keeps "Awaiting Physician" until the Technician
+ * finishes the request; the Physician's decision lives on the approval, so it is derived from it and can never
+ * be stale. (The backend sends the same value as `workflow_status`.)
+ */
+export function effectiveStatus(task) {
+  if (task?.workflow_status) return task.workflow_status;
+  if (task?.status === "Awaiting Physician") {
+    if (task.approval_status === "approved") return "Physician Approved";
+    if (task.approval_status === "rejected") return "Physician Rejected";
+  }
+  return task?.status;
+}
+
+/** What the Technician may do next while a Physician referral is open (the database enforces the same rules). */
+export function referralNotice(task) {
+  if (task?.status !== "Awaiting Physician") return null;
+  if (task.approval_status === "approved") return "The Physician approved this request. You can now confirm it, subject to the doctor's availability.";
+  if (task.approval_status === "rejected") return "The Physician rejected this request. You can only reject it: explain the reason to the patient.";
+  return "Waiting for the Physician's response. You cannot confirm or reject this request until they answer.";
 }
 
 /** A task that must not proceed without a granted physician approval. */
@@ -74,17 +99,38 @@ export function canStartReview(task) {
   return task.status === "Submitted" || task.status === "On Hold";
 }
 
+/**
+ * An appointment can only be completed after the Physician has signed off the consultation (the database enforces it too);
+ * other requests complete as before.
+ */
 export function canComplete(task) {
-  return task.status === "In Progress";
+  if (task.status !== "In Progress") return false;
+  return task.appointment ? Boolean(task.appointment.consultation_signed_off_at) : true;
+}
+
+/** No-show: only for an appointment that has ended without a sign-off (separate from completing it). */
+export function canRecordNoShow(task, now = new Date()) {
+  if (task.status !== "In Progress" || !task.appointment || task.appointment.consultation_signed_off_at) return false;
+  const ends = new Date(task.appointment.ends_at);
+  return !Number.isNaN(ends.getTime()) && ends <= now;
+}
+
+export function completionHint(task, now = new Date()) {
+  if (task.status !== "In Progress" || !task.appointment || canComplete(task)) return null;
+  return canRecordNoShow(task, now)
+    ? "Waiting for the Physician to sign off the consultation. If the patient did not attend, record a no-show instead."
+    : "Waiting for the Physician to sign off the consultation. This can only be completed after the sign-off.";
 }
 
 /** Decisions the backend would accept from the task's current status. */
 export function availableDecisions(task) {
   const decisions = [];
-  if (["In Review", "Awaiting Physician"].includes(task.status)) decisions.push("ALLOW");
+  const awaiting = task.status === "Awaiting Physician";
+  // Confirming needs the Physician's approval; while the Physician has not answered, or has rejected, it is not offered.
+  if (task.status === "In Review" || (awaiting && task.approval_status === "approved")) decisions.push("ALLOW");
   if (["In Review", "On Hold", "Awaiting Physician"].includes(task.status)) {
-    // The backend refuses to decline while a physician approval is still pending.
-    const blocked = task.status === "Awaiting Physician" && task.approval_status === "pending";
+    // Neither confirm nor reject while the Physician's answer is pending. After a rejection only reject remains.
+    const blocked = awaiting && task.approval_status !== "approved" && task.approval_status !== "rejected";
     if (!blocked) decisions.push("BLOCK");
   }
   if (task.status === "In Review") decisions.push("HOLD");
@@ -128,14 +174,33 @@ export function validateDecisionForm(form) {
 }
 
 /** The exact request body: only the fields the backend accepts, trimmed, no extras. */
-export function buildDecisionPayload(form) {
+export function buildDecisionPayload(form, reviewerId = null) {
   const payload = { decision: form.decision };
   if (form.decision === "HOLD") payload.hold_reason = form.holdReason;
+  if (form.decision === "HOLD" && form.holdReason === "physician_approval" && reviewerId) payload.reviewer_id = Number(reviewerId);
   const note = form.internalNote.trim();
   const message = form.patientMessage.trim();
   if (note) payload.internal_note = note;
   if (message) payload.patient_message = message;
   return payload;
+}
+
+/**
+ * Reviewer selection for a referral or correction authorization. Automatic only when exactly one Physician is eligible;
+ * with several the Technician must choose (the database requires it and validates the choice again).
+ * `info` is the eligible-reviewers answer, or null while it loads.
+ */
+export function reviewerNeedsChoice(info) {
+  return Boolean(info) && !info.appointment_fixed && (info.reviewers ?? []).length > 1;
+}
+
+export function reviewerProblem(info, chosen) {
+  if (!info) return "Checking which Physicians can review this request…";
+  const reviewers = info.reviewers ?? [];
+  if (reviewers.length === 0) return "No eligible Physician is available for this patient. Ask an administrator to assign one.";
+  if (!reviewerNeedsChoice(info)) return "";
+  if (!chosen) return "Choose which Physician should review this request.";
+  return reviewers.some((r) => String(r.user_id) === String(chosen)) ? "" : "Choose a Physician from the list.";
 }
 
 /** Turns the backend decision response into something the Technician can read. */
@@ -189,6 +254,9 @@ const EVENT_LABELS = {
   coordination_ready: "Marked ready for Physician review",
   coordination_info_requested: "More information requested from the patient",
   coordination_closed: "Coordination task closed",
+  physician_approved: "Physician approved",
+  physician_rejected: "Physician rejected",
+  no_show: "No-show recorded",
 };
 
 export function eventLabel(event) {
@@ -212,7 +280,6 @@ export const APPOINTMENT_CATEGORY = "appointment_scheduling";
  * appointments feature off there is no Scheduling page, so Tasks keeps showing everything.
  * This only organizes the view; the backend still decides who may read or act on each task.
  */
-export function scopeTasks(items, scope, appointmentsOn) {
-  if (!appointmentsOn) return scope === "scheduling" ? [] : items;
+export function scopeTasks(items, scope) {
   return items.filter((t) => (t.category === APPOINTMENT_CATEGORY) === (scope === "scheduling"));
 }

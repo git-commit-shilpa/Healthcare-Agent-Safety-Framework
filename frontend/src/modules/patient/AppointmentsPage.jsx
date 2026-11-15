@@ -1,5 +1,5 @@
 import { useEffect, useId, useRef, useState } from "react";
-import { Link, useOutletContext } from "react-router-dom";
+import { Link, useLocation, useOutletContext } from "react-router-dom";
 
 import { dashboardPath } from "../../app/routeAccess.js";
 import { describeError } from "../../shared/taskApi.js";
@@ -85,10 +85,12 @@ function Notice({ notice }) {
 
 function BookingFlow({ token, onSubmitted }) {
   const baseId = useId();
-  const [physicianId, setPhysicianId] = useState("");
-  const [date, setDate] = useState("");
+  // "Schedule follow-up" on the Prescriptions & Follow-ups page only pre-fills this form; the patient still picks a time and sends.
+  const prefill = useLocation().state?.followUp ?? null;
+  const [physicianId, setPhysicianId] = useState(prefill?.physicianId ? String(prefill.physicianId) : "");
+  const [date, setDate] = useState(prefill?.date ?? "");
   const [slotStart, setSlotStart] = useState("");
-  const [reason, setReason] = useState("");
+  const [reason, setReason] = useState(prefill?.reason ?? "");
   const [phase, setPhase] = useState("edit"); // edit | review | done
   const [confirmed, setConfirmed] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -258,6 +260,11 @@ function BookingFlow({ token, onSubmitted }) {
   return (
     <form className="ws-form" noValidate onSubmit={goToReview}>
       <StepList current={step} />
+      {prefill && (
+        <p className="ws-callout ws-callout-info" role="status">
+          Pre-filled from your care plan. Choose a time and send the request: a care team member confirms it, so it is not a booking yet.
+        </p>
+      )}
 
       <div className="ws-field">
         <label htmlFor={`${baseId}-doctor`}>Doctor</label>

@@ -447,7 +447,7 @@ class LatencyTests(Base):
 
 
 class PersistenceTests(Base):
-    FLAG = {"HASF_CHAT_HISTORY_ENABLED": "true"}
+    FLAG: dict[str, str] = {}
 
     def ids(self):
         return {"chat_id": str(uuid.uuid4()), "turn_id": str(uuid.uuid4()), "is_new_chat": True}

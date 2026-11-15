@@ -2,6 +2,7 @@ import { useId, useRef, useState } from "react";
 
 import { describeError } from "../../shared/taskApi.js";
 import { Badge } from "../../shared/workspaceUi.jsx";
+import ReviewerPicker, { useEligibleReviewers } from "./ReviewerPicker.jsx";
 import { submitCorrectionAction } from "./technicianApi.js";
 import {
   CORRECTION_ACTIONS,
@@ -12,7 +13,7 @@ import {
   describeCorrectionResult,
   validateCorrectionForm,
 } from "./correctionCoordination.js";
-import { APPROVAL_META, MAX_INTERNAL_NOTE, MAX_PATIENT_MESSAGE, formatDateTime } from "./technician.js";
+import { APPROVAL_META, MAX_INTERNAL_NOTE, MAX_PATIENT_MESSAGE, formatDateTime, reviewerProblem } from "./technician.js";
 
 /**
  * Coordination for a medical-record correction. The Physician alone approves or rejects it: this panel shows
@@ -31,6 +32,10 @@ export default function CorrectionCoordination({ task, token, onDone }) {
   const action = CORRECTION_ACTIONS[current.action] ?? null;
   const declineReasons = task.correction.decline_reasons ?? [];
   const { errors, valid } = validateCorrectionForm(current, declineReasons);
+  const [reviewerId, setReviewerId] = useState("");
+  const authorizing = current.action === "request_physician_authorization" && task.correction.approval_status !== "pending";
+  const reviewers = useEligibleReviewers(token, task.task_id, authorizing);
+  const reviewerError = authorizing ? reviewerProblem(reviewers.info, reviewerId) : "";
   const approval = APPROVAL_META[task.correction.approval_status] ?? APPROVAL_META.none;
   const reviewedAt = formatDateTime(task.correction.reviewed_at);
 
@@ -49,12 +54,12 @@ export default function CorrectionCoordination({ task, token, onDone }) {
     event.preventDefault();
     if (inFlight.current) return;
     setTouched(true);
-    if (!valid) return;
+    if (!valid || reviewerError) return;
     inFlight.current = true;
     setSubmitting(true);
     setRequestError("");
     try {
-      const response = await submitCorrectionAction(token, task.task_id, buildCorrectionPayload(current));
+      const response = await submitCorrectionAction(token, task.task_id, buildCorrectionPayload(current, authorizing ? reviewerId : null));
       setForm({ ...EMPTY_CORRECTION_FORM });
       setTouched(false);
       await onDone(describeCorrectionResult(response));
@@ -109,6 +114,16 @@ export default function CorrectionCoordination({ task, token, onDone }) {
             ))}
           </fieldset>
           {touched && errors.action && <p className="ws-field-error" role="alert">{errors.action}</p>}
+          {authorizing && (
+            <ReviewerPicker
+              disabled={submitting}
+              id={`${baseId}-reviewer`}
+              onChange={setReviewerId}
+              problem={touched ? reviewerError : ""}
+              remote={reviewers}
+              value={reviewerId}
+            />
+          )}
 
           {action && action.needsReason && (
             <>

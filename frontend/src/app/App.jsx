@@ -1,10 +1,11 @@
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import {
   BrowserRouter,
   Navigate,
   Route,
   Routes,
   useNavigate,
+  useOutletContext,
   useParams,
 } from "react-router-dom";
 
@@ -23,11 +24,21 @@ import PatientOverviewPage from "../modules/patient/PatientOverview.jsx";
 import PatientWorkspace from "../modules/patient/PatientWorkspace.jsx";
 import PatientProfilePage from "../modules/patient/ProfileSection.jsx";
 import PatientRequestsPage from "../modules/patient/RequestsPage.jsx";
+import PatientRecord from "../modules/physician/PatientRecord.jsx";
+import PhysicianAppointmentsPage from "../modules/physician/PhysicianAppointments.jsx";
+import PhysicianAssistantPage from "../modules/physician/PhysicianAssistant.jsx";
+import PhysicianOverviewPage from "../modules/physician/PhysicianOverview.jsx";
+import PhysicianPatientsPage from "../modules/physician/PhysicianPatients.jsx";
+import PhysicianReferralsPage from "../modules/physician/PhysicianReferrals.jsx";
+import PhysicianSchedulePage from "../modules/physician/PhysicianSchedule.jsx";
+import PhysicianWorkspace from "../modules/physician/PhysicianWorkspace.jsx";
 import TechnicianOverviewPage from "../modules/technician/TechnicianOverview.jsx";
+import PhysicianCarePlansPage from "../modules/physician/PhysicianCarePlans.jsx";
+import PatientCarePlanPage from "../modules/patient/PatientCarePlan.jsx";
+import TechnicianAssignmentsPage from "../modules/technician/TechnicianAssignments.jsx";
 import TechnicianPatientsPage from "../modules/technician/TechnicianPatients.jsx";
 import TechnicianTasksPage from "../modules/technician/TechnicianTasks.jsx";
 import TechnicianWorkspace from "../modules/technician/TechnicianWorkspace.jsx";
-import { getApiJson, roles } from "../shared/apiClient.js";
 import { AuthProvider, useAuth } from "./auth.jsx";
 import { AuthIssuePage, LoadingPage, LoginPage, SetPasswordPage } from "./AuthPages.jsx";
 import { decideRouteAccess } from "./routeAccess.js";
@@ -102,83 +113,25 @@ function TechnicianLayoutRoute() {
   );
 }
 
-/** Placeholder workspace for roles whose modules are not built yet. */
-function RoleDashboard() {
-  const { role: requestedRole } = useParams();
-  const { status, session, user } = useAuth();
-  const [dashboardMessage, setDashboardMessage] = useState("");
-  const [dashboardError, setDashboardError] = useState("");
+function PhysicianLayoutRoute() {
+  const { session, user } = useAuth();
   const { handleLogout, signOutError } = useSignOut();
-
-  useEffect(() => {
-    if (
-      status !== "ready" ||
-      !session ||
-      !roles.includes(requestedRole)
-    ) return;
-
-    let active = true;
-    setDashboardMessage("");
-    setDashboardError("");
-
-    getApiJson(`/dashboard/${requestedRole}`, session.access_token)
-      .then((result) => {
-        if (active) setDashboardMessage(result.message);
-      })
-      .catch((requestError) => {
-        if (active) {
-          setDashboardError(
-            requestError instanceof Error
-              ? requestError.message
-              : "Could not load the dashboard.",
-          );
-        }
-      });
-
-    return () => {
-      active = false;
-    };
-  }, [requestedRole, session?.user.id, status]);
-
-  if (user.role !== requestedRole || !roles.includes(requestedRole)) {
-    return <Navigate to={`/dashboard/${user.role}`} replace />;
-  }
-
-  const displayRole = user.role.charAt(0).toUpperCase() + user.role.slice(1);
-
   return (
-    <main className="page-shell">
-      <header className="topbar">
-        <a className="brand" href="/" aria-label="Cognitive Hospital home">
-          <span className="brand-name">Cognitive<span>Hospital</span></span>
-        </a>
-        <div className="account-actions">
-          <span className="role-badge">{displayRole}</span>
-          <button className="text-button" onClick={handleLogout} type="button">
-            Sign out
-          </button>
-        </div>
-      </header>
-      <section className="dashboard-card" aria-labelledby="dashboard-title">
-        <p className="eyebrow">SECURE PROJECT WORKSPACE</p>
-        <h1 id="dashboard-title">{displayRole} dashboard</h1>
-        <p className="dashboard-welcome">
-          {dashboardMessage || "Verifying your role access…"}
-        </p>
-        {dashboardError && <p className="auth-error" role="alert">{dashboardError}</p>}
-        {signOutError && <p className="auth-error" role="alert">{signOutError}</p>}
-        <p className="account-email">{user.email}</p>
-      </section>
-      <section className="dashboard-placeholder">
-        <span className="card-icon icon-shared" aria-hidden="true">+</span>
-        <h2>Shared workspace</h2>
-        <p>
-          Your role-specific features will be added by the project team. This
-          sign-in foundation does not display patient records.
-        </p>
-      </section>
-    </main>
+    <PhysicianWorkspace
+      onLogout={handleLogout}
+      session={session}
+      signOutError={signOutError}
+      user={user}
+    />
   );
+}
+
+function PhysicianPatientRecordRoute() {
+  const { patientId } = useParams();
+  const { session } = useOutletContext();
+  const id = Number(patientId);
+  if (!Number.isInteger(id) || id <= 0) return <Navigate replace to="/dashboard/physician/patients" />;
+  return <PatientRecord patientId={id} token={session.access_token} />;
 }
 
 function HomeRedirect() {
@@ -222,6 +175,7 @@ export function AppRoutes() {
         <Route element={<PatientAssistantPage />} path="assistant" />
         <Route element={<PatientAppointmentsPage />} path="appointments" />
         <Route element={<PatientRequestsPage />} path="requests" />
+        <Route element={<PatientCarePlanPage />} path="care-plan" />
         {/* Old addresses keep working (bookmarks, saved links). */}
         <Route element={<Navigate replace to="/dashboard/patient/requests" />} path="service-requests" />
         <Route element={<Navigate replace to="/dashboard/patient/requests" />} path="history" />
@@ -236,12 +190,30 @@ export function AppRoutes() {
         <Route element={<Navigate replace to="overview" />} index />
         <Route element={<TechnicianOverviewPage />} path="overview" />
         <Route element={<TechnicianPatientsPage />} path="patients" />
+        <Route element={<TechnicianAssignmentsPage />} path="assignments" />
         <Route element={<TechnicianTasksPage />} path="tasks" />
         <Route element={<TechnicianTasksPage scope="scheduling" />} path="scheduling" />
         <Route element={<Navigate replace to="/dashboard/technician/overview" />} path="*" />
       </Route>
 
-      <Route element={<RequireRole><RoleDashboard /></RequireRole>} path="/dashboard/:role" />
+      <Route
+        element={<RequireRole role="physician"><PhysicianLayoutRoute /></RequireRole>}
+        path="/dashboard/physician"
+      >
+        <Route element={<Navigate replace to="overview" />} index />
+        <Route element={<PhysicianOverviewPage />} path="overview" />
+        <Route element={<PhysicianPatientsPage />} path="patients" />
+        <Route element={<PhysicianPatientRecordRoute />} path="patients/:patientId" />
+        <Route element={<PhysicianAppointmentsPage />} path="appointments" />
+        <Route element={<PhysicianSchedulePage />} path="schedule" />
+        <Route element={<PhysicianReferralsPage />} path="referrals" />
+        <Route element={<PhysicianCarePlansPage />} path="care-plans" />
+        <Route element={<PhysicianAssistantPage />} path="assistant" />
+        <Route element={<Navigate replace to="/dashboard/physician/overview" />} path="*" />
+      </Route>
+
+      {/* An unknown role segment (for example /dashboard/nurse) goes to the signed-in user's own dashboard. */}
+      <Route element={<RequireRole><HomeRedirect /></RequireRole>} path="/dashboard/:role" />
       <Route element={<HomeRedirect />} path="*" />
     </Routes>
   );

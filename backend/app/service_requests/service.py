@@ -12,7 +12,6 @@ from app.service_requests.schemas import (
     StatusResponse,
     SubmitResponse,
 )
-from app.scheduling.features import appointments_enabled
 from app.technician.catalogue import ALL_CATEGORIES, CLINICAL_CATEGORIES, CORRECTION_CATEGORY, is_clinical
 from app.technician.errors import TaskApiError
 from app.technician.rpc import call_rpc
@@ -33,8 +32,9 @@ USE_RECORD_CORRECTION = (
 )
 
 
-# When HASF_APPOINTMENTS_ENABLED is on, appointments have their own flow (doctor, date, time slot)
-# under /api/patient/appointments. While it is OFF, the generic category behaves exactly as before.
+# Appointments have their own flow (doctor, date, time slot) under /api/patient/appointments.
+# The generic service-request form never offers or accepts the appointment category, so an
+# appointment cannot be submitted twice through two different workflows.
 APPOINTMENT_CATEGORY = "appointment_scheduling"
 USE_APPOINTMENTS = "Please use the Appointments page to request an appointment."
 
@@ -43,7 +43,7 @@ def categories() -> list[CategoryInfo]:
     return [
         CategoryInfo(value=value, label=label, requires_physician_review=value in CLINICAL_CATEGORIES)
         for value, label in ALL_CATEGORIES.items()
-        if not (value == APPOINTMENT_CATEGORY and appointments_enabled())
+        if value != APPOINTMENT_CATEGORY
     ]
 
 
@@ -81,7 +81,7 @@ def _int_result(result: dict[str, Any], *keys: str) -> dict[str, Any]:
 
 
 async def submit(user: CurrentUser, body: ServiceRequestCreate) -> SubmitResponse:
-    if body.category == APPOINTMENT_CATEGORY and appointments_enabled():
+    if body.category == APPOINTMENT_CATEGORY:
         raise TaskApiError(422, USE_APPOINTMENTS, "use_appointments")
     await screen_text(user, body.category, body.title, body.description)
     reason = "clinical_requires_physician" if is_clinical(body.category) else "low_risk_permitted"

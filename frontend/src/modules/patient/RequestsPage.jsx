@@ -1,6 +1,5 @@
 import { useOutletContext } from "react-router-dom";
 
-import { readFeatureFlags } from "../../app/features.js";
 import { PageHeader } from "../../shared/WorkspaceShell.jsx";
 import { RefreshButton } from "../../shared/workspaceUi.jsx";
 import { CorrectionRequestsPanel } from "./RequestHistorySection.jsx";
@@ -12,7 +11,6 @@ import PatientServiceRequestsPage from "./ServiceRequestsSection.jsx";
  */
 export default function PatientRequestsPage() {
   const { historyState, refreshHistory, session } = useOutletContext();
-  const { serviceRequests } = readFeatureFlags();
 
   return (
     <>
@@ -27,7 +25,7 @@ export default function PatientRequestsPage() {
         icon="history"
         title="Requests"
       />
-      {serviceRequests && <PatientServiceRequestsPage embedded />}
+      <PatientServiceRequestsPage embedded />
       <CorrectionRequestsPanel historyState={historyState} refreshHistory={refreshHistory} token={session?.access_token} />
     </>
   );

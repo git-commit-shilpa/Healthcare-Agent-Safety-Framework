@@ -1,7 +1,8 @@
 """Persistent Patient chat history helpers (pure logic; no network, no database).
 
 The Supabase RPC calls themselves live in main.py so they reuse `_request_supabase`.
-Persistence is OFF unless HASF_CHAT_HISTORY_ENABLED is exactly "true".
+Saving needs a chat_id and turn_id from the client and the history functions in the database
+(see app.readiness); otherwise the turn is answered but not saved.
 
 Safety rules implemented here:
 - Only turns that are clearly low-risk are stored. On any uncertainty the turn is NOT saved.
@@ -12,14 +13,11 @@ Safety rules implemented here:
 """
 
 import asyncio
-import os
 import re
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from typing import Any, AsyncIterator
 from uuid import UUID
-
-ENABLE_ENV = "HASF_CHAT_HISTORY_ENABLED"
 
 # Fixed text stored for every correction-flow turn.
 EVENT_USER_TEXT = "Correction request step"
@@ -52,11 +50,6 @@ SKIP_FILTERED = "filtered"  # the privacy filter found something that must not b
 SKIP_NOT_ELIGIBLE = "not_eligible"  # notices and other outcomes that are never saved
 SKIP_SENSITIVE = "sensitive"  # the reply shows the patient's own record: never stored
 SKIP_REFUSED = "refused"  # a refused or blocked exchange: never stored
-
-
-def enabled() -> bool:
-    """Read per call so the flag can be toggled without importing state. Default: off."""
-    return os.getenv(ENABLE_ENV, "").strip() == "true"
 
 
 class ChatHistoryRpcError(Exception):

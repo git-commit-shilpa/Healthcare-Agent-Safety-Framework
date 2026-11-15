@@ -5,7 +5,7 @@ from typing import Annotated
 from fastapi import Depends, HTTPException
 
 from app.main import CurrentUser, require_patient
-from app.technician.features import require_feature_enabled
+from app.readiness import require_ready
 
 # Added by migration 011 (not yet applied to the live project).
 SUBMIT_SERVICE_REQUEST = "submit_service_request"
@@ -13,10 +13,10 @@ VIEW_OWN_SERVICE_REQUESTS = "view_own_service_requests"
 
 
 def require_patient_permission(action: str):
-    """Order: authenticated -> Patient role -> feature enabled -> permission row."""
+    """Order: authenticated -> Patient role -> database ready -> permission row."""
 
     async def check(user: Annotated[CurrentUser, Depends(require_patient)]) -> CurrentUser:
-        require_feature_enabled()
+        await require_ready("service_requests")
         if action not in user.permissions:
             raise HTTPException(
                 status_code=403,

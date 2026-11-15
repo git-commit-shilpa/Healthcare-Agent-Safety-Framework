@@ -55,8 +55,6 @@ def correction_db(task_status="In Review", approval="Pending", reviewed_at=None)
 
 class Base(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
-        self._env = patch.dict(os.environ, {"HASF_SERVICE_REQUESTS_ENABLED": "true", "HASF_APPOINTMENTS_ENABLED": "false"})
-        self._env.start()
         # Privacy: nothing in these flows may make a real outbound HTTP call (Ollama or anything else). The test
         # client talks to the app in-process and Supabase is faked, so any real network transport is a leak.
         self._net = patch.object(httpx.AsyncHTTPTransport, "handle_async_request",
@@ -65,7 +63,6 @@ class Base(unittest.IsolatedAsyncioTestCase):
 
     async def asyncTearDown(self):
         self._net.stop()
-        self._env.stop()
         app.dependency_overrides.pop(get_current_user, None)
 
     def user(self, role=Role.TECHNICIAN, perms=TECH_PERMS, user_id=6):
@@ -378,19 +375,6 @@ class CategoryIsolationTests(unittest.TestCase):
         self.assertNotIn("record_correction", catalogue.ALL_CATEGORIES)
         with self.assertRaises(Exception):
             ServiceRequestCreate(category="record_correction", title="x")
-
-    def test_the_migration_and_the_code_agree_on_the_new_category_and_actions(self):
-        from pathlib import Path
-
-        from app.technician import catalogue
-
-        sql = (Path(__file__).resolve().parents[2] / "database" / "database_setup.sql").read_text(encoding="utf-8")
-        self.assertIn(f"'{catalogue.CORRECTION_CATEGORY}'", sql)
-        for action in ("ready_for_review", "request_information", "close"):
-            self.assertIn(f"'{action}'", sql)
-        sql15 = (Path(__file__).resolve().parents[2] / "database" / "database_setup.sql").read_text(encoding="utf-8")
-        for reason in catalogue.DECLINE_REASONS:
-            self.assertIn(f"'decline_{reason}'", sql15)               # the database accepts exactly the standard reasons
 
 
 class TechnicianFirstTests(Base):

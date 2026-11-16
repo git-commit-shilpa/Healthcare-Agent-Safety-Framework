@@ -82,8 +82,6 @@ _BY_REASON: dict[str, tuple[int, str]] = {
     "already_assigned": (409, "That doctor is already assigned to this patient."),
     "not_assigned": (404, "That doctor is not assigned to this patient."),
     "same_physician": (422, "Choose a different doctor."),
-    "active_appointments": (409, "This doctor has upcoming confirmed appointments with the patient. Cancel them first."),
-    "pending_approvals": (409, "This doctor has a pending approval for the patient. Wait for the decision first."),
     # Admin permission management and patient onboarding
     "not_admin": (403, "You do not have permission to perform this action."),
     "unknown_permission": (404, "That permission does not exist."),

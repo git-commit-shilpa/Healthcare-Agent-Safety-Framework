@@ -301,3 +301,8 @@ class ReassignRequest(_AssignmentBody):
 
 class AssignmentResult(BaseModel):
     status: Literal["assigned", "reassigned", "revoked"]
+    # Consequences of a reassign/revoke (the database resolves affected work atomically).
+    # Omitted from the response for a plain assign.
+    appointments_cancelled: int | None = None
+    approvals_transferred: int | None = None
+    approvals_returned: int | None = None

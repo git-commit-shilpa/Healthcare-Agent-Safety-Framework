@@ -2,8 +2,9 @@
 
 Reads are scoped to the caller's own patients (their own patient_assignments rows). Every write is a
 service-role RPC that re-checks the Technician role, the permission row, the patient link, the reason and
-the Physician's active status, and writes history + audit in the same transaction. Nothing here is reachable
-by Patients, Physicians, Admins or the AI.
+the Physician's active status, and writes history + audit in the same transaction. Reassigning or revoking is never
+blocked by active work: the database cancels the removed Physician's unfinished appointments and moves or returns
+their pending approvals in the same transaction. Nothing here is reachable by Patients, Physicians, Admins or the AI.
 """
 
 from typing import Any
@@ -97,14 +98,23 @@ async def assign(user: CurrentUser, body: AssignmentChangeRequest) -> Assignment
     return AssignmentResult(status=result.get("status", "assigned"))
 
 
+def _count(result: dict[str, Any], key: str) -> int:
+    value = result.get(key)
+    return value if isinstance(value, int) and not isinstance(value, bool) and value >= 0 else 0
+
+
+def _changes(result: dict[str, Any]) -> dict[str, int]:
+    return {key: _count(result, key) for key in ("appointments_cancelled", "approvals_transferred", "approvals_returned")}
+
+
 async def reassign(user: CurrentUser, body: ReassignRequest) -> AssignmentResult:
     result = await call_rpc("technician_reassign_physician", {
         "p_actor": user.user_id, "p_patient": body.patient_id, "p_from": body.from_physician_id,
         "p_to": body.to_physician_id, "p_reason": body.reason})
-    return AssignmentResult(status=result.get("status", "reassigned"))
+    return AssignmentResult(status=result.get("status", "reassigned"), **_changes(result))
 
 
 async def revoke(user: CurrentUser, body: AssignmentChangeRequest) -> AssignmentResult:
     result = await call_rpc("technician_revoke_physician", {
         "p_actor": user.user_id, "p_patient": body.patient_id, "p_physician": body.physician_id, "p_reason": body.reason})
-    return AssignmentResult(status=result.get("status", "revoked"))
+    return AssignmentResult(status=result.get("status", "revoked"), **_changes(result))

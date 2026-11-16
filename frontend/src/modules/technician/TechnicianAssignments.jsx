@@ -14,15 +14,16 @@ import {
 } from "../../shared/workspaceUi.jsx";
 import {
   ACTION_LABELS,
+  CONSEQUENCES,
   MAX_REASON,
   SOURCE_LABELS,
   assignableDoctors,
   buildAssignmentRequest,
+  describeOutcome,
   validateReason,
 } from "./assignments.js";
 import { changeAssignment, getAssignmentHistory, getAssignments } from "./technicianApi.js";
 
-const DONE = { assigned: "Doctor assigned.", reassigned: "Doctor reassigned.", revoked: "Assignment revoked." };
 
 function ChangeForm({ kind, patient, doctors, physician, token, onDone, onCancel }) {
   const id = useId();
@@ -53,7 +54,7 @@ function ChangeForm({ kind, patient, doctors, physician, token, onDone, onCancel
         reason,
       });
       const result = await changeAssignment(token, path, body);
-      onDone(DONE[result?.status] ?? "Saved.");
+      onDone(describeOutcome(result));
     } catch (failure) {
       setError(describeError(failure));
     } finally {
@@ -91,7 +92,20 @@ function ChangeForm({ kind, patient, doctors, physician, token, onDone, onCancel
         {touched && problem && <span role="alert">{problem}</span>}
       </label>
       {kind === "revoke" && (
-        <p>Only this doctor&apos;s link is removed. Other doctors and care-team members keep their access.</p>
+        <div className="ws-note" role="note">
+          <p>Only this doctor&apos;s link is removed. Other doctors and care-team members keep their access. This takes effect immediately and is not blocked by active requests:</p>
+          <ul>
+            {CONSEQUENCES.revoke.map((line) => <li key={line}>{line}</li>)}
+          </ul>
+        </div>
+      )}
+      {kind === "reassign" && (
+        <div className="ws-note" role="note">
+          <p>The new doctor is assigned and {physician?.name ?? "the current doctor"} is removed in one step. This takes effect immediately and is not blocked by active requests:</p>
+          <ul>
+            {CONSEQUENCES.reassign.map((line) => <li key={line}>{line}</li>)}
+          </ul>
+        </div>
       )}
       {error && <p role="alert">{error}</p>}
       <div className="ws-actions">

@@ -111,10 +111,12 @@ class WriteTests(Base):
                                          {"p_actor": 6, "p_patient": 102, "p_physician": 5, "p_reason": REASON})])
         r, db = await self.call("POST", f"{BASE}/reassign",
                                 {"patient_id": 101, "from_physician_id": 4, "to_physician_id": 5, "reason": REASON})
-        self.assertEqual(r.json(), {"status": "reassigned"})
+        self.assertEqual(r.json(), {"status": "reassigned", "appointments_cancelled": 0,
+                                    "approvals_transferred": 0, "approvals_returned": 0})
         self.assertEqual(db.rpc_calls[0][1]["p_actor"], 6)
         r, db = await self.call("POST", f"{BASE}/revoke", {"patient_id": 101, "physician_id": 4, "reason": REASON})
-        self.assertEqual(r.json(), {"status": "revoked"})
+        self.assertEqual(r.json(), {"status": "revoked", "appointments_cancelled": 0,
+                                    "approvals_transferred": 0, "approvals_returned": 0})
 
     async def test_a_missing_or_short_reason_and_a_client_supplied_actor_never_reach_the_database(self):
         self.user()
@@ -127,7 +129,7 @@ class WriteTests(Base):
 
     async def test_database_refusals_map_to_safe_messages(self):
         self.user()
-        for reason, code, status in (("already_assigned", "PT409", 409), ("active_appointments", "PT409", 409),
+        for reason, code, status in (("already_assigned", "PT409", 409), ("not_assigned", "PT404", 404),
                                      ("physician_unavailable", "PT422", 422), ("not_found", "PT404", 404)):
             db = make_db()
             db.rpc["technician_assign_physician"] = lambda p, r=reason, c=code: httpx.Response(
@@ -135,6 +137,51 @@ class WriteTests(Base):
             r, _ = await self.call("POST", f"{BASE}/assign", {"patient_id": 102, "physician_id": 5, "reason": REASON}, db=db)
             self.assertEqual(r.status_code, status, reason)
             self.assertNotIn("SECRET", r.text)
+
+
+class UnrestrictedChangeTests(Base):
+    """Reassign / revoke are never blocked by active work; the database resolves it and reports the counts."""
+
+    async def test_the_consequence_counts_reach_the_response(self):
+        self.user()
+        db = make_db()
+        db.rpc["technician_reassign_physician"] = lambda p: {
+            "status": "reassigned", "appointments_cancelled": 2, "approvals_transferred": 1, "approvals_returned": 0}
+        db.rpc["technician_revoke_physician"] = lambda p: {
+            "status": "revoked", "appointments_cancelled": 1, "approvals_transferred": 0, "approvals_returned": 3}
+        r, _ = await self.call("POST", f"{BASE}/reassign",
+                               {"patient_id": 101, "from_physician_id": 4, "to_physician_id": 5, "reason": REASON}, db=db)
+        self.assertEqual(r.json(), {"status": "reassigned", "appointments_cancelled": 2,
+                                    "approvals_transferred": 1, "approvals_returned": 0})
+        r, _ = await self.call("POST", f"{BASE}/revoke", {"patient_id": 101, "physician_id": 4, "reason": REASON}, db=db)
+        self.assertEqual(r.json(), {"status": "revoked", "appointments_cancelled": 1,
+                                    "approvals_transferred": 0, "approvals_returned": 3})
+
+    async def test_missing_or_malformed_counts_default_to_zero(self):
+        self.user()
+        db = make_db()
+        db.rpc["technician_revoke_physician"] = lambda p: {
+            "status": "revoked", "appointments_cancelled": "many", "approvals_returned": -2, "approvals_transferred": True}
+        r, _ = await self.call("POST", f"{BASE}/revoke", {"patient_id": 101, "physician_id": 4, "reason": REASON}, db=db)
+        self.assertEqual(r.status_code, 200, r.text)
+        self.assertEqual(r.json(), {"status": "revoked", "appointments_cancelled": 0,
+                                    "approvals_transferred": 0, "approvals_returned": 0})
+
+    async def test_the_two_active_request_blocks_no_longer_exist_in_the_error_map(self):
+        import pathlib
+        from app.technician import rpc
+        source = pathlib.Path(rpc.__file__).read_text(encoding="utf-8")
+        for code in ("active_appointments", "pending_approvals"):
+            self.assertNotIn(f'"{code}"', source)
+
+    async def test_a_technician_never_has_to_clear_requests_first_and_the_payload_stays_minimal(self):
+        self.user()
+        r, db = await self.call("POST", f"{BASE}/revoke", {"patient_id": 101, "physician_id": 4, "reason": REASON})
+        self.assertEqual(r.status_code, 200, r.text)
+        self.assertEqual(db.rpc_calls, [("technician_revoke_physician",
+                                         {"p_actor": 6, "p_patient": 101, "p_physician": 4, "p_reason": REASON})])
+        # Only the one RPC: no separate cancel / approval writes (they all happen inside its single transaction).
+        self.assertEqual(len(db.rpc_calls), 1)
 
 
 class NoOtherWritePathTests(unittest.TestCase):

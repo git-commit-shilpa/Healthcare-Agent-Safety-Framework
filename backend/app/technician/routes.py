@@ -157,16 +157,16 @@ async def get_patient_assignment_history(patient_id: int, user: CanManageAssignm
     return await assignments.history(user, patient_id)
 
 
-@router.post("/patient-assignments/assign", response_model=AssignmentResult)
+@router.post("/patient-assignments/assign", response_model=AssignmentResult, response_model_exclude_none=True)
 async def assign_physician(body: AssignmentChangeRequest, user: CanManageAssignments) -> AssignmentResult:
     return await assignments.assign(user, body)
 
 
-@router.post("/patient-assignments/reassign", response_model=AssignmentResult)
+@router.post("/patient-assignments/reassign", response_model=AssignmentResult, response_model_exclude_none=True)
 async def reassign_physician(body: ReassignRequest, user: CanManageAssignments) -> AssignmentResult:
     return await assignments.reassign(user, body)
 
 
-@router.post("/patient-assignments/revoke", response_model=AssignmentResult)
+@router.post("/patient-assignments/revoke", response_model=AssignmentResult, response_model_exclude_none=True)
 async def revoke_physician(body: AssignmentChangeRequest, user: CanManageAssignments) -> AssignmentResult:
     return await assignments.revoke(user, body)
